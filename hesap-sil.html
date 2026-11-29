@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0F1115">
+<title>Green AI · Hesabını sil</title>
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<style>
+html, body { margin: 0; background: #0F1115; color: #F3F4F6; font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 520px; margin: 0 auto; padding: 24px 20px 48px; line-height: 1.5; font-size: 16px; }
+h1 { font-family: "Space Grotesk", Inter, sans-serif; font-size: 28px; line-height: 1.15; margin: 20px 0 8px; }
+p, li { color: #D7DAE0; }
+ul { padding-left: 20px; }
+a { color: #FFB37A; }
+a:focus-visible, button:focus-visible, input:focus-visible { outline: 3px solid #FFFFFF; outline-offset: 2px; }
+.top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.back { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border-radius: 12px; background: #1A1D24; color: #F3F4F6; text-decoration: none; font-weight: 600; }
+.langs { display: flex; gap: 6px; padding: 4px; border-radius: 12px; background: #1A1D24; }
+.langs button { min-height: 40px; min-width: 48px; border: none; border-radius: 9px; background: transparent; color: #F3F4F6; font: inherit; font-weight: 600; cursor: pointer; }
+.langs button[aria-pressed="true"] { background: #F3F4F6; color: #0F1115; }
+.card { margin-top: 16px; padding: 16px; border-radius: 16px; background: #1A1D24; display: flex; flex-direction: column; gap: 12px; }
+label { font-weight: 600; font-size: 15px; }
+input { height: 52px; box-sizing: border-box; padding: 0 14px; border-radius: 12px; border: 2px solid #3A3F4B; background: #0F1115; color: #F3F4F6; font: inherit; font-size: 17px; }
+input.code { font-size: 26px; letter-spacing: 8px; text-align: center; }
+.btn { min-height: 52px; border: none; border-radius: 14px; font: inherit; font-size: 16px; font-weight: 700; cursor: pointer; }
+.primary { background: #FF8A3D; color: #0F1115; }
+.danger { background: #FF9B8A; color: #0F1115; }
+.ghost { background: transparent; color: #F3F4F6; border: 2px solid #3A3F4B; font-weight: 600; }
+.btn[disabled] { opacity: .6; cursor: default; }
+.err { color: #FF9B8A; margin: 0; }
+.ok { color: #7BD88F; margin: 0; font-weight: 600; }
+.warn { padding: 14px; border-radius: 14px; background: #2A1A18; border: 1px solid #FF9B8A; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+<div class="top">
+  <a class="back" href="./" data-t="back">← Uygulamaya dön</a>
+  <div class="langs" role="group" aria-label="Dil / Language">
+    <button type="button" data-l="tr" aria-pressed="true">TR</button>
+    <button type="button" data-l="en" aria-pressed="false">EN</button>
+  </div>
+</div>
+
+<h1 data-t="title">Green AI hesabını sil</h1>
+<p data-t="intro">Bu sayfadan, uygulamayı açmadan da hesabını ve tüm verilerini kalıcı olarak silebilirsin. Önce e-postana gelen kodla hesabının sana ait olduğunu doğrularız.</p>
+
+<section class="card" id="stepEmail" aria-labelledby="lEmail">
+  <label id="lEmail" for="email" data-t="emailLabel">Hesabındaki e-posta adresi</label>
+  <input id="email" type="email" dir="ltr" autocomplete="email" placeholder="ad@ornek.com">
+  <button class="btn primary" id="sendBtn" type="button" data-t="send">Kod gönder</button>
+</section>
+
+<section class="card" id="stepCode" hidden aria-labelledby="lCode">
+  <p id="codeInfo"></p>
+  <label id="lCode" for="code" data-t="codeLabel">E-postadaki kod</label>
+  <input id="code" class="code" type="text" inputmode="numeric" maxlength="8" autocomplete="one-time-code" dir="ltr">
+  <button class="btn primary" id="verifyBtn" type="button" data-t="verify">Doğrula</button>
+  <button class="btn ghost" id="changeBtn" type="button" data-t="change">E-postayı değiştir</button>
+</section>
+
+<section class="card" id="stepConfirm" hidden>
+  <div class="warn" role="alertdialog" aria-labelledby="wTitle">
+    <p id="wTitle" style="margin:0 0 8px; font-weight:700; color:#F3F4F6" data-t="warnTitle">Hesabın kalıcı olarak silinsin mi?</p>
+    <ul style="margin:0">
+      <li data-t="w1">E-posta adresin, takma adın ve soru cevapların</li>
+      <li data-t="w2">Antrenman ilerlemen, puanların ve sıralama kayıtların</li>
+      <li data-t="w3">Klan üyeliğin ve klanda yazdığın mesajlar</li>
+      <li data-t="w4">Bildirim (hatırlatma) kaydın</li>
+    </ul>
+    <p style="margin:8px 0 0" data-t="w5">Bu işlem geri alınamaz. Klanın kurucusuysan klan başka bir üyeye geçer.</p>
+  </div>
+  <button class="btn danger" id="delBtn" type="button" data-t="del">Evet, kalıcı olarak sil</button>
+  <button class="btn ghost" id="cancelBtn" type="button" data-t="cancel">Vazgeç</button>
+</section>
+
+<section class="card" id="stepDone" hidden>
+  <p class="ok" role="status" data-t="done">Hesabın ve tüm verilerin silindi.</p>
+  <p style="margin:0" data-t="doneNote">Uygulama telefonunda yüklüyse onu da kaldırabilirsin.</p>
+</section>
+
+<p class="err" id="err" role="alert" hidden></p>
+
+<p style="margin-top:28px; font-size:14px; color:#B4B9C4"><span data-t="more">Hangi bilgilerin saklandığını</span> <a href="gizlilik.html" data-t="privacy">gizlilik sayfasında</a> <span data-t="more2">okuyabilirsin.</span></p>
+</main>
+
+<script type="module">
+const SB_URL = 'https://rrclszekoyuorgnweriy.supabase.co';
+const SB_KEY = 'sb_publishable_Ii6hME2sydsTCpAn-sL90Q_fhcVQyXO';
+const T = {
+  tr: {
+    back: '← Uygulamaya dön', title: 'Green AI hesabını sil',
+    intro: 'Bu sayfadan, uygulamayı açmadan da hesabını ve tüm verilerini kalıcı olarak silebilirsin. Önce e-postana gelen kodla hesabının sana ait olduğunu doğrularız.',
+    emailLabel: 'Hesabındaki e-posta adresi', send: 'Kod gönder', codeLabel: 'E-postadaki kod', verify: 'Doğrula', change: 'E-postayı değiştir',
+    warnTitle: 'Hesabın kalıcı olarak silinsin mi?', w1: 'E-posta adresin, takma adın ve soru cevapların', w2: 'Antrenman ilerlemen, puanların ve sıralama kayıtların',
+    w3: 'Klan üyeliğin ve klanda yazdığın mesajlar', w4: 'Bildirim (hatırlatma) kaydın', w5: 'Bu işlem geri alınamaz. Klanın kurucusuysan klan başka bir üyeye geçer.',
+    del: 'Evet, kalıcı olarak sil', cancel: 'Vazgeç', done: 'Hesabın ve tüm verilerin silindi.', doneNote: 'Uygulama telefonunda yüklüyse onu da kaldırabilirsin.',
+    more: 'Hangi bilgilerin saklandığını', privacy: 'gizlilik sayfasında', more2: 'okuyabilirsin.',
+    codeInfo: (e) => e + ' adresine bir kod gönderdik. Kod bir iki dakika içinde gelir; gelmezse spam klasörüne bak. Bu e-postayla bir hesap yoksa kod gelmez.',
+    badEmail: 'Geçerli bir e-posta adresi yaz.', badCode: 'Kodu eksiksiz yaz.', wait: 'Bekle…',
+    sendFail: 'Kod gönderilemedi. Bu e-postayla bir hesap olmayabilir ya da çok sık denendi. Biraz sonra tekrar dene.',
+    codeFail: 'Kod yanlış ya da süresi doldu. Tekrar dene ya da e-postayı değiştirip yeni kod iste.',
+    delFail: 'Hesap silinemedi. İnternetini kontrol edip tekrar dene.', net: 'Sunucuya ulaşılamadı. İnternetini kontrol et.', pageTitle: 'Green AI · Hesabını sil'
+  },
+  en: {
+    back: '← Back to the app', title: 'Delete your Green AI account',
+    intro: 'On this page you can permanently delete your account and all your data, even without opening the app. First we check that the account is yours with a code sent to your email.',
+    emailLabel: 'Email address of your account', send: 'Send code', codeLabel: 'Code from the email', verify: 'Verify', change: 'Change email',
+    warnTitle: 'Delete your account for good?', w1: 'Your email address, nickname and answers', w2: 'Your training progress, points and leaderboard entries',
+    w3: 'Your clan membership and the messages you wrote in the clan', w4: 'Your notification (reminder) registration', w5: 'This cannot be undone. If you founded a clan, it passes to another member.',
+    del: 'Yes, delete for good', cancel: 'Cancel', done: 'Your account and all your data were deleted.', doneNote: 'If the app is installed on your phone, you can uninstall it too.',
+    more: 'See what is stored on the', privacy: 'privacy page', more2: '.',
+    codeInfo: (e) => 'We sent a code to ' + e + '. It arrives within a minute or two; if not, check your spam folder. If there is no account with this email, no code is sent.',
+    badEmail: 'Enter a valid email address.', badCode: 'Enter the full code.', wait: 'Please wait…',
+    sendFail: 'Could not send the code. There may be no account with this email, or there were too many tries. Try again in a moment.',
+    codeFail: 'That code is wrong or expired. Try again, or change the email and ask for a new code.',
+    delFail: 'Could not delete the account. Check your internet and try again.', net: 'Could not reach the server. Check your internet.', pageTitle: 'Green AI · Delete your account'
+  }
+};
+let lang = 'tr';
+try { lang = (JSON.parse(localStorage.getItem('basketballAi.v2') || '{}').lang) === 'tr' ? 'tr' : 'en'; } catch (e) {}
+if (!localStorage.getItem('basketballAi.v2')) { lang = (navigator.language || '').toLowerCase().startsWith('tr') ? 'tr' : 'en'; }
+const $ = (id) => document.getElementById(id);
+let email = '', busy = false, client = null;
+function apply() {
+  const D = T[lang];
+  document.documentElement.lang = lang;
+  document.title = D.pageTitle;
+  document.querySelectorAll('[data-t]').forEach((el) => { const v = D[el.getAttribute('data-t')]; if (typeof v === 'string') el.textContent = v; });
+  document.querySelectorAll('.langs button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.l === lang ? 'true' : 'false'));
+  if (email) $('codeInfo').textContent = D.codeInfo(email);
+}
+document.querySelectorAll('.langs button').forEach((b) => b.addEventListener('click', () => { lang = b.dataset.l; apply(); }));
+function show(step) { ['stepEmail', 'stepCode', 'stepConfirm', 'stepDone'].forEach((s) => { $(s).hidden = s !== step; }); }
+function err(msg) { $('err').textContent = msg || ''; $('err').hidden = !msg; }
+function setBusy(btn, on) { busy = on; btn.disabled = on; if (on) { btn.dataset.label = btn.textContent; btn.textContent = T[lang].wait; } else { apply(); } }
+async function sb() {
+  if (!client) {
+    const m = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm');
+    client = m.createClient(SB_URL, SB_KEY, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'greenai.sbdel' } });
+  }
+  return client;
+}
+$('sendBtn').addEventListener('click', async () => {
+  if (busy) return; err('');
+  const v = $('email').value.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v)) { err(T[lang].badEmail); return; }
+  setBusy($('sendBtn'), true);
+  try {
+    const c = await sb();
+    const r = await c.auth.signInWithOtp({ email: v, options: { shouldCreateUser: false } });
+    if (r.error) throw r.error;
+    email = v; $('code').value = ''; show('stepCode'); apply(); $('code').focus();
+  } catch (e) { err(e && e.status ? T[lang].sendFail : T[lang].net); }
+  setBusy($('sendBtn'), false);
+});
+$('verifyBtn').addEventListener('click', async () => {
+  if (busy) return; err('');
+  const code = $('code').value.replace(/\D/g, '');
+  if (!/^\d{6,8}$/.test(code)) { err(T[lang].badCode); return; }
+  setBusy($('verifyBtn'), true);
+  try {
+    const c = await sb();
+    const r = await c.auth.verifyOtp({ email, token: code, type: 'email' });
+    if (r.error) throw r.error;
+    show('stepConfirm');
+  } catch (e) { err(e && e.status ? T[lang].codeFail : T[lang].net); }
+  setBusy($('verifyBtn'), false);
+});
+$('changeBtn').addEventListener('click', () => { err(''); email = ''; show('stepEmail'); });
+$('cancelBtn').addEventListener('click', async () => { err(''); try { (await sb()).auth.signOut({ scope: 'local' }); } catch (e) {} email = ''; show('stepEmail'); });
+$('delBtn').addEventListener('click', async () => {
+  if (busy) return; err('');
+  setBusy($('delBtn'), true);
+  try {
+    const c = await sb();
+    const r = await c.rpc('delete_my_account');
+    if (r.error) throw r.error;
+    try { await c.auth.signOut({ scope: 'local' }); } catch (e) {}
+    try {
+      const drop = [];
+      for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k === 'basketballAi.v2' || /^greenai\./.test(k)) drop.push(k); }
+      drop.forEach((k) => localStorage.removeItem(k));
+    } catch (e) {}
+    show('stepDone');
+  } catch (e) { err(T[lang].delFail); }
+  setBusy($('delBtn'), false);
+});
+apply();
+</script>
+</body>
+</html>
