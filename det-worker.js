@@ -1,28 +1,38 @@
 // Green AI şut takibi: yapay zekâ modelleri bu ayrı iş parçacığında çalışır.
 // Böylece ana ekran (kamera görüntüsü, top izi, iskelet) model beklerken donmaz.
 // Ana sayfadan gelen her "job" bir kare (ImageBitmap) taşır; sonuçlar geri gönderilir.
-let V = null, fileset = null, pose = null, ball = null;
+let V = null, fileset = null, pose = null, ball = null, gpu = false, how = "";
 
 async function make(Task, opts) {
   let last = null;
   for (const delegate of ["GPU", "CPU"]) {
-    try { return await Task.createFromOptions(fileset, { ...opts, baseOptions: { ...opts.baseOptions, delegate } }); }
+    try { const t = await Task.createFromOptions(fileset, { ...opts, baseOptions: { ...opts.baseOptions, delegate } }); if (delegate === "GPU") gpu = true; return t; }
     catch (e) { last = e; }
   }
   throw last;
 }
 const poseOpts = (url) => ({ baseOptions: { modelAssetPath: url }, runningMode: "VIDEO", numPoses: 1, minPoseDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
 
+// Kütüphaneyi yükle: önce modern yol; eski Safari'de olmazsa klasik (CommonJS) paket
+async function loadVision(mp) {
+  try { const v = await import(mp); how = "esm"; return v; } catch (e) {}
+  try { const v = await import(mp + "/vision_bundle.mjs"); how = "esm"; return v; } catch (e) {}
+  self.module = { exports: {} }; self.exports = self.module.exports;
+  importScripts(mp + "/vision_bundle.cjs");
+  how = "cjs";
+  return self.module.exports;
+}
+
 async function init(m) {
   try {
-    try { V = await import(m.mp); } catch (e) { V = await import(m.mp + "/vision_bundle.mjs"); }
+    V = await loadVision(m.mp);
     fileset = await V.FilesetResolver.forVisionTasks(m.wasm);
     pose = await make(V.PoseLandmarker, poseOpts(m.pose));
     for (const url of m.balls) {
       try { ball = await make(V.ObjectDetector, { baseOptions: { modelAssetPath: url }, runningMode: "IMAGE", scoreThreshold: 0.2, maxResults: 4, categoryAllowlist: ["sports ball"] }); break; }
       catch (e) { ball = null; }
     }
-    self.postMessage({ type: "ready", ball: !!ball });
+    self.postMessage({ type: "ready", ball: !!ball, gpu, how });
   } catch (e) {
     self.postMessage({ type: "fail", err: String((e && e.message) || e) });
   }

@@ -242,7 +242,6 @@
     <button id="btnFull" class="switch" type="button" aria-pressed="false" aria-labelledby="lblFull" disabled></button>
   </div>
 </div>
-
 <script type="module">
 // Takip kütüphanesi sonradan yüklenir: inemezse sayfanın geri kalanı (video, renkle top takibi) yine çalışır
 let FilesetResolver = null, PoseLandmarker = null, ObjectDetector = null;
@@ -306,13 +305,13 @@ function initWorker() {
     if (typeof Worker === "undefined" || typeof createImageBitmap === "undefined") { resolve(false); return; }
     let w = null, done = false, to = null;
     const finish = (ok) => { if (done) return; done = true; clearTimeout(to); if (!ok && w) { try { w.terminate(); } catch (e) {} } resolve(ok); };
-    to = setTimeout(() => finish(false), 90000);
-    try { w = new Worker("det-worker.js?v=1"); } catch (e) { finish(false); return; }
+    to = setTimeout(() => finish(false), 240000); // ilk açılışta modeller mobil veriyle yavaş inebilir
+    try { w = new Worker("det-worker.js?v=2"); } catch (e) { finish(false); return; }
     w.onerror = () => finish(false);
     w.onmessage = (e) => {
       const m = e.data;
       if (m.type === "ready") {
-        worker = w; detMode = "worker"; havePose = true; haveBall = !!m.ball;
+        worker = w; detMode = "worker"; havePose = true; haveBall = !!m.ball; wInfo = (m.gpu ? " GPU" : " CPU") + (m.how === "cjs" ? " (eski yol)" : "");
         w.onmessage = onWorkerMsg; w.onerror = () => { detBusy = false; };
         modelsReady(haveBall);
         finish(true);
@@ -401,7 +400,7 @@ function stopSource() {
   trk.obs = []; trail = []; lastObsT = 0; lastLm = null; lastFrame = null; lastWrists = [];
 }
 function onSourceReady(isFile) {
-  canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+  sizeCanvas();
   $("placeholder").hidden = true; $("frame").hidden = false; $("btnRim").disabled = false;
   $("btnPlay").disabled = !isFile; $("btnSlow").disabled = !isFile; $("btnPlay").hidden = !isFile; $("btnSlow").hidden = !isFile; $("btnPlay").textContent = "Duraklat";
   if (rim) { rim = null; $("rimInfo").textContent = "Yeni görüntü: çemberi yeniden işaretle."; }
@@ -417,7 +416,14 @@ function onSourceReady(isFile) {
 }
 
 // ---------- Geometri ----------
-const W = () => canvas.width, H = () => canvas.height;
+// Koordinatlar her zaman video pikseli cinsinden; çizim katmanı en fazla 960 piksel genişlikte tutulur (telefonda çizim ucuzlar)
+let vw = 0, vh = 0, cs = 1;
+const W = () => vw || canvas.width, H = () => vh || canvas.height;
+function sizeCanvas() {
+  vw = video.videoWidth; vh = video.videoHeight;
+  cs = Math.min(1, 960 / Math.max(vw, vh, 1));
+  canvas.width = Math.round(vw * cs); canvas.height = Math.round(vh * cs);
+}
 function angle(a, b, c) {
   const v1 = [(a.x - b.x) * W(), (a.y - b.y) * H()], v2 = [(c.x - b.x) * W(), (c.y - b.y) * H()];
   const d = Math.hypot(...v1) * Math.hypot(...v2);
@@ -558,7 +564,7 @@ function runLocal(m) {
       out.iw = m.ballImg.width; out.ih = m.ballImg.height; out.msBall = performance.now() - t1;
     }
   } catch (e) {}
-  localGap = Math.max(66, (performance.now() - t0) * 1.2); // model ne kadar sürdüyse ekrana en az o kadar nefes payı
+  localGap = Math.max(100, (performance.now() - t0) * 2.3); // arka plan yoksa: zamanın en az %70'i ekrana kalsın; aradaki kareleri top izleyici doldurur
   onResult(out);
 }
 function onResult(m) {
@@ -691,7 +697,7 @@ function colorROI(pr) {
   if (n < Math.max(4, expect * 0.15) || n > expect * 3 + 30) return null;
   return { x: x0 + sx / n / k, y: y0 + sy / n / k, r: clampN(Math.sqrt(n / Math.PI) / k, pr.r * 0.6, pr.r * 1.6), src: "renk" };
 }
-function colorTrack(now) {
+function colorTrackSync(now) {
   const pr = trkPredict(now);
   if (pr && pr.age < 400) {
     if (colorMs > 7 && frameNo % 2) return null; // yavaş telefonda iki karede bir
@@ -703,9 +709,110 @@ function colorTrack(now) {
   return null;
 }
 
+// --- Renk takibi ayrı bir iş parçacığında: kamera karesini piksel piksel okumak telefonda pahalı, ekranı bekletmesin ---
+const COLOR_SRC = `
+let cv = null, cx = null;
+function isBall(R, G, B) {
+  const r = R / 255, g = G / 255, b = B / 255, mx = Math.max(r, g, b), mn = Math.min(r, g, b), dl = mx - mn;
+  if (mx < 0.35 || dl / mx < 0.55 || mx !== r) return false;
+  const h = 60 * (((g - b) / dl) % 6);
+  return h >= 5 && h <= 28;
+}
+function roi(d, w, m) {
+  const xs = [], ys = [];
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) if (isBall(d[i], d[i + 1], d[i + 2])) { xs.push(p % w); ys.push((p / w) | 0); }
+  const rk = m.rk, expect = Math.PI * rk * rk;
+  if (xs.length < Math.max(4, expect * 0.15)) return null;
+  let cx0 = xs.reduce((s, v) => s + v, 0) / xs.length, cy0 = ys.reduce((s, v) => s + v, 0) / ys.length;
+  cx0 = (cx0 + m.px) / 2; cy0 = (cy0 + m.py) / 2;
+  let n = 0, sx = 0, sy = 0; const lim = (rk * 1.5 + 2) ** 2;
+  for (let j = 0; j < xs.length; j++) { const dx = xs[j] - cx0, dy = ys[j] - cy0; if (dx * dx + dy * dy <= lim) { n++; sx += xs[j]; sy += ys[j]; } }
+  if (n < Math.max(4, expect * 0.15) || n > expect * 3 + 30) return null;
+  return { cx: sx / n, cy: sy / n, n };
+}
+function full(d, w) {
+  const cell = 6, cells = new Map();
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+    if (!isBall(d[i], d[i + 1], d[i + 2])) continue;
+    const x = p % w, y = (p / w) | 0, key = ((x / cell) | 0) + "," + ((y / cell) | 0);
+    const c = cells.get(key) || { n: 0, sx: 0, sy: 0 }; c.n++; c.sx += x; c.sy += y; cells.set(key, c);
+  }
+  let best = null; for (const c of cells.values()) if (!best || c.n > best.n) best = c;
+  if (!best || best.n < 5) return null;
+  return { cx: best.sx / best.n, cy: best.sy / best.n, n: best.n };
+}
+self.onmessage = (e) => {
+  const m = e.data; let res = null, fail = false;
+  try {
+    const w = m.bmp.width, h = m.bmp.height;
+    if (!cv) { cv = new OffscreenCanvas(w, h); cx = cv.getContext("2d", { willReadFrequently: true }); }
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+    cx.drawImage(m.bmp, 0, 0);
+    const d = cx.getImageData(0, 0, w, h).data;
+    res = m.mode === "roi" ? roi(d, w, m) : full(d, w);
+  } catch (err) { fail = !cx; }
+  try { m.bmp.close(); } catch (err) {}
+  self.postMessage({ fail, res, mode: m.mode, t: m.t, x0: m.x0, y0: m.y0, k: m.k, prr: m.prr });
+};
+`;
+let colorW = null, colorBusy = false, colorBusyAt = 0;
+try {
+  if (typeof OffscreenCanvas !== "undefined" && typeof createImageBitmap !== "undefined" && typeof Worker !== "undefined") {
+    colorW = new Worker(URL.createObjectURL(new Blob([COLOR_SRC], { type: "text/javascript" })));
+    colorW.onmessage = onColor;
+    colorW.onerror = () => { colorW = null; colorBusy = false; };
+  }
+} catch (e) { colorW = null; }
+const cvColor = document.createElement("canvas");
+let colorDirect = true;
+async function grabBitmap(rect, dw, dh) {
+  if (colorDirect) {
+    try { return await createImageBitmap(video, rect.x, rect.y, rect.w, rect.h, { resizeWidth: dw, resizeHeight: dh, resizeQuality: "low" }); }
+    catch (e) { colorDirect = false; }
+  }
+  if (cvColor.width !== dw || cvColor.height !== dh) { cvColor.width = dw; cvColor.height = dh; }
+  cvColor.getContext("2d").drawImage(video, rect.x, rect.y, rect.w, rect.h, 0, 0, dw, dh);
+  return await createImageBitmap(cvColor);
+}
+function onColor(e) {
+  const m = e.data; colorBusy = false;
+  if (m.fail) { colorW = null; return; }
+  if (!m.res) return;
+  const x = m.x0 + m.res.cx / m.k, y = m.y0 + m.res.cy / m.k;
+  const r = m.mode === "roi" ? clampN(Math.sqrt(m.res.n / Math.PI) / m.k, m.prr * 0.6, m.prr * 1.6) : Math.max(6, Math.sqrt(m.res.n / Math.PI) / m.k * 1.4);
+  onObs({ x, y, r, src: "renk", t: m.t });
+}
+function colorTrack(now) {
+  if (!colorW) return colorTrackSync(now);
+  if (colorBusy && now - colorBusyAt < 300) return null;
+  const pr = trkPredict(now);
+  let job = null;
+  if (pr && pr.age < 400) {
+    const half = clampN(pr.r * 3.2, 14, Math.min(W(), H()) / 3);
+    const x0 = Math.round(clampN(pr.x - half, 0, W() - 4)), y0 = Math.round(clampN(pr.y - half, 0, H() - 4));
+    const x1 = Math.round(clampN(pr.x + half, x0 + 4, W())), y1 = Math.round(clampN(pr.y + half, y0 + 4, H()));
+    const sw = x1 - x0, sh = y1 - y0, k = Math.min(1, 64 / Math.max(sw, sh));
+    job = { mode: "roi", rect: { x: x0, y: y0, w: sw, h: sh }, dw: Math.max(4, Math.round(sw * k)), dh: Math.max(4, Math.round(sh * k)), x0, y0, k, px: (pr.x - x0) * k, py: (pr.y - y0) * k, rk: pr.r * k, prr: pr.r };
+  } else if (colorAssist && frameNo % 3 === 0) {
+    const dw = 192, dh = Math.round(192 * H() / W()), k = dw / W();
+    job = { mode: "full", rect: { x: 0, y: 0, w: W(), h: H() }, dw, dh, x0: 0, y0: 0, k, prr: 0 };
+  }
+  if (!job) return null;
+  colorBusy = true; colorBusyAt = now;
+  grabBitmap(job.rect, job.dw, job.dh).then((bmp) => {
+    if (!colorW) { try { bmp.close(); } catch (e) {} colorBusy = false; return; }
+    const { rect, dw, dh, ...msg } = job;
+    colorW.postMessage({ ...msg, t: now, bmp }, [bmp]);
+  }).catch(() => { colorBusy = false; });
+  return null;
+}
+
+let mainMs = 0, wInfo = "";
 function processFrame() {
   if (video.readyState < 2 || video.currentTime === lastVideoTime) return;
+  const tStart = performance.now();
   lastVideoTime = video.currentTime;
+  if (video.videoWidth && (video.videoWidth !== vw || video.videoHeight !== vh)) sizeCanvas(); // telefon döndürülünce
   const now = nowTs();
   frameNo++;
   fpsCount++;
@@ -713,7 +820,7 @@ function processFrame() {
     fps = Math.round(fpsCount * 1000 / (now - fpsT)); detRate = Math.round(detN * 1000 / (now - fpsT)); fpsCount = 0; detN = 0; fpsT = now;
     const low = fps && fps < 20;
     $("hFps").style.color = low ? "var(--bad)" : "var(--muted)";
-    $("hFps").textContent = (stream ? `Görüntü ${camFps || "?"} kare/sn (${camRes}) · ` : "") + `takip ${fps} kare/sn · vücut ${msPose} ms, top ${msBall} ms` + (low ? `: hassas modeli kapat${stream ? "" : " ya da yavaş oynat"}.` : "");
+    $("hFps").textContent = (stream ? `Görüntü ${camFps || "?"} kare/sn (${camRes}) · ` : "") + `takip ${fps} kare/sn · ${detMode === "worker" ? "arka plan" + wInfo : (detMode === "local" ? "yerel" : "model yok")}${colorW ? " + renk" : ""} · ana ${Math.round(mainMs)} ms · vücut ${msPose} ms, top ${msBall} ms` + (low ? `: hassas modeli kapat${stream ? "" : " ya da yavaş oynat"}.` : "");
     if (sessionStart) { const sec = Math.floor((Date.now() - sessionStart) / 1000); $("hTime").textContent = String(Math.floor(sec / 60)).padStart(2, "0") + ":" + String(sec % 60).padStart(2, "0"); }
   }
   sendJob(now);
@@ -722,8 +829,10 @@ function processFrame() {
   if (rim && shot) shotLogic(null, null, now); // süre dolumları ve bekleyen kararlar
   if (rim && !shot) updateArm(null, now);
   draw(now);
+  mainMs = ema(mainMs || null, performance.now() - tStart, 0.1);
 }
 function draw(now) {
+  ctx.setTransform(cs, 0, 0, cs, 0, 0);
   ctx.clearRect(0, 0, W(), H());
   if (lastLm && now - lastLmT < 300) {
     drawSkeleton(lastLm);
@@ -925,14 +1034,16 @@ function drawTrail(now) {
   if (pts.length < 2) return;
   const lw = Math.max(3, W() / 200), jump = W() * 0.2;
   ctx.lineCap = "round"; ctx.lineJoin = "round";
+  // Çizgi 6'şar parçalık gruplar halinde çizilir (her parça ayrı çizilse telefonda yavaşlar)
   for (let pass = 0; pass < 2; pass++) {
-    for (let i = 1; i < pts.length; i++) {
-      const a = pts[i - 1], b = pts[i];
-      if (Math.hypot(b.x - a.x, b.y - a.y) > jump) continue;
-      const al = Math.max(0, 1 - (now - b.t) / keep), grow = 0.35 + 0.65 * al;
+    for (let i = 1; i < pts.length; i += 6) {
+      const end = Math.min(pts.length - 1, i + 5), mid = pts[Math.min(end, i + 2)];
+      const al = Math.max(0, 1 - (now - mid.t) / keep), grow = 0.35 + 0.65 * al;
       ctx.strokeStyle = pass ? `rgba(140,255,180,${(0.95 * al).toFixed(3)})` : `rgba(52,211,120,${(0.32 * al).toFixed(3)})`;
       ctx.lineWidth = pass ? lw * grow : lw * 3.2 * grow;
-      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(pts[i - 1].x, pts[i - 1].y);
+      for (let j = i; j <= end; j++) { const q = pts[j - 1], p2 = pts[j]; if (Math.hypot(p2.x - q.x, p2.y - q.y) > jump) ctx.moveTo(p2.x, p2.y); else ctx.lineTo(p2.x, p2.y); }
+      ctx.stroke();
     }
   }
 }
