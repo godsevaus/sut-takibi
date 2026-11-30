@@ -243,7 +243,6 @@
   </div>
 </div>
 
-
 <script type="module">
 // Takip kütüphanesi sonradan yüklenir: inemezse sayfanın geri kalanı (video, renkle top takibi) yine çalışır
 let FilesetResolver = null, PoseLandmarker = null, ObjectDetector = null;
@@ -283,27 +282,66 @@ const setStatus = (t) => { $("status").textContent = t; };
 function banner(t, ms) { const b = $("banner"); b.textContent = t || ""; b.hidden = !t; if (t && ms) setTimeout(() => { if (b.textContent === t) b.hidden = true; }, ms); }
 
 // ---------- Modeller ----------
+// Modeller önce ayrı bir iş parçacığında (det-worker.js) açılır: ekran, model beklerken donmaz.
+// O açılamazsa (eski tarayıcı) modeller bu sayfada çalışır; ekranı kilitlememek için daha seyrek çalıştırılır.
+let worker = null, detMode = "", detBusy = false, detSentAt = 0, detTimer = null, jobNo = 0, localGap = 80;
+let havePose = false, haveBall = false, detN = 0, detRate = 0;
 async function makeTask(Task, opts) {
   try { return await Task.createFromOptions(fileset, { ...opts, baseOptions: { ...opts.baseOptions, delegate: "GPU" } }); }
   catch (e) { return await Task.createFromOptions(fileset, { ...opts, baseOptions: { ...opts.baseOptions, delegate: "CPU" } }); }
 }
 const poseOpts = (url) => ({ baseOptions: { modelAssetPath: url }, runningMode: "VIDEO", numPoses: 1, minPoseDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+const ballOpts = (url) => ({ baseOptions: { modelAssetPath: url }, runningMode: "IMAGE", scoreThreshold: 0.2, maxResults: 4, categoryAllowlist: ["sports ball"] });
+function modelsReady(hasBall) {
+  modelsDone = true;
+  setStatus(hasBall ? "Hazır. Video yükle ya da kamerayı aç." : "Vücut takibi hazır. Top modeli yüklenemedi; top yalnızca rengiyle aranacak.");
+  $("btnFull").disabled = false;
+}
 async function init() {
+  if (await initWorker()) return;
+  await initLocal();
+}
+function initWorker() {
+  return new Promise((resolve) => {
+    if (typeof Worker === "undefined" || typeof createImageBitmap === "undefined") { resolve(false); return; }
+    let w = null, done = false, to = null;
+    const finish = (ok) => { if (done) return; done = true; clearTimeout(to); if (!ok && w) { try { w.terminate(); } catch (e) {} } resolve(ok); };
+    to = setTimeout(() => finish(false), 90000);
+    try { w = new Worker("det-worker.js?v=1"); } catch (e) { finish(false); return; }
+    w.onerror = () => finish(false);
+    w.onmessage = (e) => {
+      const m = e.data;
+      if (m.type === "ready") {
+        worker = w; detMode = "worker"; havePose = true; haveBall = !!m.ball;
+        w.onmessage = onWorkerMsg; w.onerror = () => { detBusy = false; };
+        modelsReady(haveBall);
+        finish(true);
+      } else if (m.type === "fail") { console.warn("Green AI worker", m.err); finish(false); }
+    };
+    w.postMessage({ type: "init", mp: MP_URL, wasm: WASM, pose: POSE_LITE, balls: BALL_MODELS });
+  });
+}
+async function initLocal() {
   try {
     ({ FilesetResolver, PoseLandmarker, ObjectDetector } = await import(MP_URL));
     fileset = await FilesetResolver.forVisionTasks(WASM);
     pose = await makeTask(PoseLandmarker, poseOpts(POSE_LITE));
     for (const url of BALL_MODELS) {
-      try { ball = await makeTask(ObjectDetector, { baseOptions: { modelAssetPath: url }, runningMode: "VIDEO", scoreThreshold: 0.2, maxResults: 3, categoryAllowlist: ["sports ball"] }); break; }
+      try { ball = await makeTask(ObjectDetector, ballOpts(url)); break; }
       catch (e) { ball = null; }
     }
-    modelsDone = true;
-    setStatus(ball ? "Hazır. Video yükle ya da kamerayı aç." : "Vücut takibi hazır. Top modeli yüklenemedi; top yalnızca rengiyle aranacak.");
-    $("btnFull").disabled = false;
+    detMode = "local"; havePose = !!pose; haveBall = !!ball;
+    modelsReady(haveBall);
   } catch (e) {
     modelsDone = true;
     setStatus(loadHelp()); console.warn(e);
   }
+}
+let poseSwitch = null;
+function onWorkerMsg(e) {
+  const m = e.data;
+  if (m.type === "res") { clearTimeout(detTimer); onResult(m); }
+  else if (m.type === "pose" && poseSwitch) { const f = poseSwitch; poseSwitch = null; f(m.ok); }
 }
 function loadHelp() {
   let inFrame = true; try { inFrame = window.self !== window.top; } catch (e) {}
@@ -349,7 +387,7 @@ function startFile(f) {
     video.playbackRate = slow ? 0.5 : 1;
     try { await video.play(); } catch (e) {}
     onSourceReady(true);
-    setStatus(pose ? "Video açıldı. Çemberi işaretle." : (modelsDone ? loadHelp() : "Video açıldı. Modeller hâlâ yükleniyor…"));
+    setStatus(havePose ? "Video açıldı. Çemberi işaretle." : (modelsDone ? loadHelp() : "Video açıldı. Modeller hâlâ yükleniyor…"));
   };
   video.src = URL.createObjectURL(f);
 }
@@ -360,6 +398,7 @@ function stopSource() {
   $("btnFlip").disabled = true;
   video.pause(); video.removeAttribute("src"); video.srcObject = null;
   ballHist = []; poseHist = []; shot = null; release = null; lastHeld = null; heldPrev = false; lastVideoTime = -1;
+  trk.obs = []; trail = []; lastObsT = 0; lastLm = null; lastFrame = null; lastWrists = [];
 }
 function onSourceReady(isFile) {
   canvas.width = video.videoWidth; canvas.height = video.videoHeight;
@@ -443,106 +482,259 @@ function colorSearch(near) {
 }
 
 // ---------- Ana döngü ----------
+// Her kamera karesinde: (1) algılayıcı boştaysa ona yeni kare gönderilir, (2) top rengiyle hızlıca izlenir,
+// (3) topun yeri yörüngesinden tahmin edilir, (4) her şey çizilir. Modeller ayrı çalıştığı için çizim beklemez.
 function loop() { requestAnimationFrame(loop); processFrame(); }
-// Modellere küçültülmüş kare verilir (modeller zaten içeride küçültüyor; tam boy kare boşuna iş)
-const proc = document.createElement("canvas"), pctx = proc.getContext("2d");
-function procFrame() {
-  const pw = Math.min(480, W()), ph = Math.round(pw * H() / W());
-  if (proc.width !== pw || proc.height !== ph) { proc.width = pw; proc.height = ph; }
-  pctx.drawImage(video, 0, 0, pw, ph);
-  return { src: proc, k: W() / pw };
+const clampN = (v, a, b) => Math.max(a, Math.min(b, v));
+function nowTs() { let ts = Math.round(performance.now()); if (ts <= lastTs) ts = lastTs + 1; lastTs = ts; return ts; }
+let lastWrists = [], lastTorso = null, lastFrame = null, lastObsT = 0, colorMs = 0;
+let trail = [], trailHoldUntil = 0;
+
+// --- Kare hazırlama: modele kırpılmış ve küçültülmüş kare verilir ---
+const cvPose = document.createElement("canvas"), cvBall = document.createElement("canvas");
+let grabDirect = true;
+async function grab(rect, dw, dh, cv) {
+  if (detMode === "worker" && grabDirect) {
+    try { return await createImageBitmap(video, rect.x, rect.y, rect.w, rect.h, { resizeWidth: dw, resizeHeight: dh, resizeQuality: "low" }); }
+    catch (e) { grabDirect = false; }
+  }
+  if (cv.width !== dw || cv.height !== dh) { cv.width = dw; cv.height = dh; }
+  cv.getContext("2d").drawImage(video, rect.x, rect.y, rect.w, rect.h, 0, 0, dw, dh);
+  return detMode === "worker" ? await createImageBitmap(cv) : cv;
 }
+function cropSq(cx, cy, size) {
+  size = Math.round(Math.min(size, W(), H()));
+  return { x: Math.round(clampN(cx - size / 2, 0, W() - size)), y: Math.round(clampN(cy - size / 2, 0, H() - size)), w: size, h: size };
+}
+// Hangi model, karenin hangi bölümünde çalışsın? Top izleniyorsa topun çevresi yakınlaştırılır:
+// küçük ve uzaktaki top böylece modele büyük görünür ve çok daha iyi bulunur.
+function planJob(now) {
+  const pr = trkPredict(now), locked = !!(pr && pr.age < 350);
+  jobNo++;
+  let wantPose;
+  if (shot) wantPose = jobNo % 5 === 0;
+  else if (locked) wantPose = jobNo % 3 === 0;
+  else wantPose = jobNo % 2 === 0;
+  wantPose = wantPose && havePose;
+  let wantBall = !wantPose && haveBall;
+  if (!wantPose && !wantBall) wantPose = havePose;
+  let rect = null;
+  if (wantBall) {
+    const md = Math.min(W(), H());
+    if (locked && jobNo % 7 !== 0) rect = cropSq(pr.x, pr.y, clampN(pr.r * 12, 160, md));
+    else if (shot && rim) rect = cropSq((rim.l + rim.r) / 2, rim.y - rim.w, clampN(rim.w * 7, 200, md));
+    else rect = { x: 0, y: 0, w: W(), h: H(), full: true };
+  }
+  return { wantPose, wantBall, rect };
+}
+async function sendJob(now) {
+  if (!detMode || detBusy || !video.videoWidth) return;
+  if (detMode === "local" && now - detSentAt < localGap) return;
+  const p = planJob(now);
+  if (!p.wantPose && !p.wantBall) return;
+  detBusy = true; detSentAt = now;
+  try {
+    const pw = Math.min(480, W()), ph = Math.round(pw * H() / W());
+    const poseImg = p.wantPose ? await grab({ x: 0, y: 0, w: W(), h: H() }, pw, ph, cvPose) : null;
+    let ballImg = null;
+    if (p.wantBall) {
+      const full = !!p.rect.full, dw = full ? Math.min(512, W()) : 320, dh = full ? Math.round(dw * H() / W()) : 320;
+      ballImg = await grab(p.rect, dw, dh, cvBall);
+    }
+    const job = { type: "job", id: jobNo, t: now, ts: now, rect: p.rect, poseImg, ballImg };
+    if (detMode === "worker") {
+      worker.postMessage(job, [poseImg, ballImg].filter(Boolean));
+      detTimer = setTimeout(() => { detBusy = false; }, 3000);
+    } else setTimeout(() => runLocal(job), 0);
+  } catch (e) { detBusy = false; }
+}
+function runLocal(m) {
+  const t0 = performance.now(), out = { id: m.id, t: m.t, rect: m.rect };
+  try {
+    if (m.poseImg && pose) { const r = pose.detectForVideo(m.poseImg, m.ts); out.lm = (r.landmarks && r.landmarks[0]) || null; out.msPose = performance.now() - t0; }
+    if (m.ballImg && ball) {
+      const t1 = performance.now(), r = ball.detect(m.ballImg);
+      out.dets = (r.detections || []).map((d) => ({ x: d.boundingBox.originX, y: d.boundingBox.originY, w: d.boundingBox.width, h: d.boundingBox.height, s: d.categories[0].score }));
+      out.iw = m.ballImg.width; out.ih = m.ballImg.height; out.msBall = performance.now() - t1;
+    }
+  } catch (e) {}
+  localGap = Math.max(66, (performance.now() - t0) * 1.2); // model ne kadar sürdüyse ekrana en az o kadar nefes payı
+  onResult(out);
+}
+function onResult(m) {
+  detBusy = false; detN++;
+  if (m.msPose !== undefined) msPose = Math.round(ema(msPose || null, m.msPose, 0.2));
+  if (m.msBall !== undefined) msBall = Math.round(ema(msBall || null, m.msBall, 0.2));
+  if (m.lm !== undefined) onPose(m.lm, m.t);
+  if (m.dets && m.rect) {
+    const rc = m.rect, kx = rc.w / m.iw, ky = rc.h / m.ih, md = Math.min(W(), H());
+    const ds = m.dets.map((d) => ({ x: rc.x + (d.x + d.w / 2) * kx, y: rc.y + (d.y + d.h / 2) * ky, r: Math.max(d.w * kx, d.h * ky) / 2, score: d.s, src: "model" }))
+      .filter((d) => d.r > 2 && d.r < md * 0.25);
+    if (ds.length) {
+      const pr = trkPredict(m.t);
+      ds.sort((p, q) => (pr && pr.age < 400) ? Math.hypot(p.x - pr.x, p.y - pr.y) - Math.hypot(q.x - pr.x, q.y - pr.y) : q.score - p.score);
+      onObs({ ...ds[0], t: m.t });
+    }
+  }
+}
+function onPose(lm, t) {
+  lastLm = lm; lastLmT = t;
+  if (!lm) return;
+  const s = side();
+  if (t - smooth.t > 300) { smooth.el = null; smooth.kn = null; }
+  const elRaw = (vis(lm[s.sh]) && vis(lm[s.el]) && vis(lm[s.wr])) ? angle(lm[s.sh], lm[s.el], lm[s.wr]) : null;
+  const knRaw = (vis(lm[s.hip]) && vis(lm[s.kn]) && vis(lm[s.an])) ? angle(lm[s.hip], lm[s.kn], lm[s.an]) : null;
+  smooth.el = ema(smooth.el, elRaw, 0.5); smooth.kn = ema(smooth.kn, knRaw, 0.5); smooth.t = t;
+  const frame = { t, el: elRaw === null ? null : smooth.el, kn: knRaw === null ? null : smooth.kn, wristAbove: vis(lm[s.wr]) && vis(lm[s.sh]) && lm[s.wr].y < lm[s.sh].y };
+  poseHist.push(frame); poseHist = poseHist.filter((p) => t - p.t < 3000);
+  lastFrame = frame;
+  lastWrists = [15, 16].filter((i) => vis(lm[i])).map((i) => ({ x: lm[i].x * W(), y: lm[i].y * H() }));
+  lastTorso = (vis(lm[s.sh]) && vis(lm[s.hip])) ? Math.hypot((lm[s.sh].x - lm[s.hip].x) * W(), (lm[s.sh].y - lm[s.hip].y) * H()) : null;
+}
+
+// --- Top izleyici: son gözlemlerden yörünge (x doğrusal, y parabol) hesaplanır, aradaki karelerde tahmin edilir ---
+const trk = { obs: [] };
+function trkAdd(o) {
+  const a = trk.obs; let i = a.length;
+  while (i > 0 && a[i - 1].t > o.t) i--;
+  a.splice(i, 0, { t: o.t, x: o.x, y: o.y, r: o.r, held: !!o.held, w: o.src === "model" ? 1 : 0.7 });
+  const newest = a[a.length - 1].t;
+  while (a.length && newest - a[0].t > 1000) a.shift();
+}
+function wfit(pts, key, deg) {
+  // ağırlıklı en küçük kareler; τ saniye cinsinden, son gözleme göre
+  const n = deg + 1, M = Array.from({ length: n }, () => new Array(n + 1).fill(0));
+  for (const p of pts) {
+    const pw = [1]; for (let k = 1; k < 2 * n; k++) pw.push(pw[k - 1] * p.tau);
+    for (let r = 0; r < n; r++) { for (let c = 0; c < n; c++) M[r][c] += p.wt * pw[r + c]; M[r][n] += p.wt * pw[r] * p[key]; }
+  }
+  for (let i = 0; i < n; i++) {
+    let piv = i; for (let k = i + 1; k < n; k++) if (Math.abs(M[k][i]) > Math.abs(M[piv][i])) piv = k;
+    [M[i], M[piv]] = [M[piv], M[i]];
+    if (Math.abs(M[i][i]) < 1e-12) return null;
+    for (let k = 0; k < n; k++) { if (k === i) continue; const f = M[k][i] / M[i][i]; for (let j = i; j <= n; j++) M[k][j] -= f * M[i][j]; }
+  }
+  return M.map((row, i) => row[n] / row[i]);
+}
+function trkPredict(t) {
+  const a = trk.obs; if (!a.length) return null;
+  const last = a[a.length - 1], age = t - last.t;
+  if (age > 500) return null;
+  const rs = a.slice(-5).map((p) => p.r).sort((p, q) => p - q), r = rs[rs.length >> 1];
+  const still = { x: last.x, y: last.y, r, vx: 0, vy: 0, held: last.held, age };
+  if (last.held) return still;
+  const win = [];
+  for (let i = a.length - 1; i >= 0 && last.t - a[i].t < 350; i--) { if (a[i].held) break; const tau = (a[i].t - last.t) / 1000; win.push({ tau, x: a[i].x, y: a[i].y, wt: a[i].w * Math.exp(tau / 0.2) }); }
+  if (win.length < 2) return still;
+  const span = -win[win.length - 1].tau;
+  if (span < 0.03) return still;
+  const fx = wfit(win, "x", 1);
+  let fy = (win.length >= 4 && span >= 0.08) ? wfit(win, "y", 2) : null;
+  if (fy && (fy[2] < -20 * r || fy[2] > 200 * r)) fy = null; // fiziksel olmayan eğri: düz çizgiye dön
+  if (!fy) { const l = wfit(win, "y", 1); fy = l ? [l[0], l[1], 0] : null; }
+  if (!fx || !fy) return still;
+  const h = Math.min(age, 180) / 1000;
+  return { x: fx[0] + fx[1] * h, y: fy[0] + fy[1] * h + fy[2] * h * h, r, vx: fx[1], vy: fy[1] + 2 * fy[2] * h, held: false, age };
+}
+
+// --- Her yeni gözlem (model ya da renk) buradan geçer ---
+function onObs(o) {
+  const pr = trkPredict(o.t);
+  if (pr && pr.age < 400) {
+    const gate = Math.max(pr.r * 4, W() * 0.06) + Math.hypot(pr.vx, pr.vy) * 0.12;
+    const sr = o.r / (pr.r || o.r);
+    const off = Math.hypot(o.x - pr.x, o.y - pr.y) > gate || sr > 2.5 || sr < 0.4;
+    if (off && !(o.src === "model" && o.score > 0.55 && pr.age > 150)) return; // ani sıçrama: büyük ihtimalle yanlış tespit
+  }
+  const wr = o.t - lastLmT < 300 ? lastWrists : [];
+  const reach = Math.max(o.r * 2.2, (lastTorso || o.r * 5) * 0.45);
+  o.held = wr.some((w) => Math.hypot(w.x - o.x, w.y - o.y) < reach);
+  trkAdd(o);
+  if (o.t <= lastObsT) return; // daha yeni bir kare zaten işlendi: bu gözlem sadece izleyiciyi düzeltir
+  const prevB = ballHist.length ? ballHist[ballHist.length - 1] : null;
+  const recent = prevB && o.t - prevB.t < 400 ? prevB : null;
+  if (o.held) lastHeld = { t: o.t, frame: lastFrame, x: o.x, y: o.y };
+  else if (heldPrev && lastHeld && recent && o.y < recent.y) release = { t: o.t, elbow: lastHeld.frame ? lastHeld.frame.el : null, form: readForm(o.t) };
+  heldPrev = o.held;
+  lastObsT = o.t;
+  ballHist.push(o); ballHist = ballHist.filter((p) => o.t - p.t < 3000);
+  if (rim) { updateArm(o, o.t); shotLogic(o, recent, o.t); }
+}
+
+// --- Renkle hızlı takip: tahmin edilen yerin çevresindeki küçük bölgeye bakılır ---
+const roiCv = document.createElement("canvas"), rctx = roiCv.getContext("2d", { willReadFrequently: true });
+function isBallColor(R, G, B) {
+  const r = R / 255, g = G / 255, b = B / 255, mx = Math.max(r, g, b), mn = Math.min(r, g, b), dl = mx - mn;
+  if (mx < 0.35 || dl / mx < 0.55 || mx !== r) return false;
+  const h = 60 * (((g - b) / dl) % 6);
+  return h >= 5 && h <= 28;
+}
+function colorROI(pr) {
+  const half = clampN(pr.r * 3.2, 14, Math.min(W(), H()) / 3);
+  const x0 = Math.round(clampN(pr.x - half, 0, W() - 4)), y0 = Math.round(clampN(pr.y - half, 0, H() - 4));
+  const x1 = Math.round(clampN(pr.x + half, x0 + 4, W())), y1 = Math.round(clampN(pr.y + half, y0 + 4, H()));
+  const sw = x1 - x0, sh = y1 - y0, k = Math.min(1, 64 / Math.max(sw, sh));
+  const dw = Math.max(4, Math.round(sw * k)), dh = Math.max(4, Math.round(sh * k));
+  if (roiCv.width !== dw || roiCv.height !== dh) { roiCv.width = dw; roiCv.height = dh; }
+  rctx.drawImage(video, x0, y0, sw, sh, 0, 0, dw, dh);
+  const d = rctx.getImageData(0, 0, dw, dh).data;
+  const xs = [], ys = [];
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) if (isBallColor(d[i], d[i + 1], d[i + 2])) { xs.push(p % dw); ys.push((p / dw) | 0); }
+  const rk = pr.r * k, expect = Math.PI * rk * rk;
+  if (xs.length < Math.max(4, expect * 0.15)) return null;
+  // İki geçiş: önce kabaca merkez, sonra yalnızca o merkezin çevresindeki pikseller (kol, forma gibi turuncu şeyleri dışarıda bırakır)
+  let cx = xs.reduce((s, v) => s + v, 0) / xs.length, cy = ys.reduce((s, v) => s + v, 0) / ys.length;
+  const px = (pr.x - x0) * k, py = (pr.y - y0) * k;
+  cx = (cx + px) / 2; cy = (cy + py) / 2;
+  let n = 0, sx = 0, sy = 0; const lim = (rk * 1.5 + 2) ** 2;
+  for (let j = 0; j < xs.length; j++) { const dx = xs[j] - cx, dy = ys[j] - cy; if (dx * dx + dy * dy <= lim) { n++; sx += xs[j]; sy += ys[j]; } }
+  if (n < Math.max(4, expect * 0.15) || n > expect * 3 + 30) return null;
+  return { x: x0 + sx / n / k, y: y0 + sy / n / k, r: clampN(Math.sqrt(n / Math.PI) / k, pr.r * 0.6, pr.r * 1.6), src: "renk" };
+}
+function colorTrack(now) {
+  const pr = trkPredict(now);
+  if (pr && pr.age < 400) {
+    if (colorMs > 7 && frameNo % 2) return null; // yavaş telefonda iki karede bir
+    const t0 = performance.now(), c = colorROI(pr);
+    colorMs = ema(colorMs || null, performance.now() - t0, 0.2);
+    return c;
+  }
+  if (colorAssist && frameNo % 3 === 0) return colorSearch(null);
+  return null;
+}
+
 function processFrame() {
   if (video.readyState < 2 || video.currentTime === lastVideoTime) return;
   lastVideoTime = video.currentTime;
-  let ts = Math.round(performance.now()); if (ts <= lastTs) ts = lastTs + 1; lastTs = ts;
-  const now = ts;
-  ctx.clearRect(0, 0, W(), H());
+  const now = nowTs();
   frameNo++;
   fpsCount++;
   if (now - fpsT > 1000) {
-    fps = Math.round(fpsCount * 1000 / (now - fpsT)); fpsCount = 0; fpsT = now;
+    fps = Math.round(fpsCount * 1000 / (now - fpsT)); detRate = Math.round(detN * 1000 / (now - fpsT)); fpsCount = 0; detN = 0; fpsT = now;
     const low = fps && fps < 20;
     $("hFps").style.color = low ? "var(--bad)" : "var(--muted)";
     $("hFps").textContent = (stream ? `Görüntü ${camFps || "?"} kare/sn (${camRes}) · ` : "") + `takip ${fps} kare/sn · vücut ${msPose} ms, top ${msBall} ms` + (low ? `: hassas modeli kapat${stream ? "" : " ya da yavaş oynat"}.` : "");
     if (sessionStart) { const sec = Math.floor((Date.now() - sessionStart) / 1000); $("hTime").textContent = String(Math.floor(sec / 60)).padStart(2, "0") + ":" + String(sec % 60).padStart(2, "0"); }
   }
-
-  // Vücut
-  // Top havadayken vücut modeli 3 karede bir çalışır (o an top takibi daha önemli); aradaki karelerde son iskelet kullanılır
-  let lm = null, fresh = false;
-  // Her karede tek model: normalde vücut ve top sırayla; şut sırasında top öncelikli
-  const last0 = ballHist.length ? ballHist[ballHist.length - 1] : null;
-  const near0 = rim && last0 && now - last0.t < 400 && Math.abs(last0.x - (rim.l + rim.r) / 2) < 2.5 * rim.w && last0.y < rim.y + 2.5 * rim.w;
-  let runPose, runBall;
-  if (shot && near0) { runBall = true; runPose = false; }
-  else if (shot) { runBall = frameNo % 3 !== 0; runPose = !runBall; }
-  else { runPose = frameNo % 2 === 0; runBall = !runPose; }
-  const pf = ((runPose && pose) || (runBall && ball)) ? procFrame() : null;
-  if (pose && runPose) {
-    const t0 = performance.now();
-    try { const r = pose.detectForVideo(pf.src, ts); lm = (r.landmarks && r.landmarks[0]) || null; fresh = true; lastLm = lm; lastLmT = now; } catch (e) {}
-    msPose = Math.round(ema(msPose || null, performance.now() - t0, 0.2));
-  }
-  if (!fresh && lastLm && now - lastLmT < 250) lm = lastLm;
-  let wrists = [], torso = null, frame = null;
-  if (lm) {
-    drawSkeleton(lm);
+  sendJob(now);
+  const c = colorTrack(now);
+  if (c) onObs({ ...c, t: now });
+  if (rim && shot) shotLogic(null, null, now); // süre dolumları ve bekleyen kararlar
+  if (rim && !shot) updateArm(null, now);
+  draw(now);
+}
+function draw(now) {
+  ctx.clearRect(0, 0, W(), H());
+  if (lastLm && now - lastLmT < 300) {
+    drawSkeleton(lastLm);
     const s = side();
-    if (fresh) {
-      if (now - smooth.t > 300) { smooth.el = null; smooth.kn = null; }
-      const elRaw = (vis(lm[s.sh]) && vis(lm[s.el]) && vis(lm[s.wr])) ? angle(lm[s.sh], lm[s.el], lm[s.wr]) : null;
-      const knRaw = (vis(lm[s.hip]) && vis(lm[s.kn]) && vis(lm[s.an])) ? angle(lm[s.hip], lm[s.kn], lm[s.an]) : null;
-      smooth.el = ema(smooth.el, elRaw, 0.5); smooth.kn = ema(smooth.kn, knRaw, 0.5); smooth.t = now;
-      frame = { t: now, el: elRaw === null ? null : smooth.el, kn: knRaw === null ? null : smooth.kn, wristAbove: vis(lm[s.wr]) && vis(lm[s.sh]) && lm[s.wr].y < lm[s.sh].y };
-      poseHist.push(frame);
-    } else {
-      frame = poseHist.length ? poseHist[poseHist.length - 1] : null;
-    }
-    if (frame && frame.el !== null) label(lm[s.el], r0(frame.el) + "°");
-    if (frame && frame.kn !== null) label(lm[s.kn], r0(frame.kn) + "°");
-    for (const i of [15, 16]) if (vis(lm[i])) wrists.push({ x: lm[i].x * W(), y: lm[i].y * H() });
-    if (vis(lm[s.sh]) && vis(lm[s.hip])) torso = Math.hypot((lm[s.sh].x - lm[s.hip].x) * W(), (lm[s.sh].y - lm[s.hip].y) * H());
+    if (lastFrame && lastFrame.el !== null && vis(lastLm[s.el])) label(lastLm[s.el], r0(lastFrame.el) + "°");
+    if (lastFrame && lastFrame.kn !== null && vis(lastLm[s.kn])) label(lastLm[s.kn], r0(lastFrame.kn) + "°");
   }
-  poseHist = poseHist.filter(p => now - p.t < 3000);
-
-  // Top
-  const last = ballHist.length ? ballHist[ballHist.length - 1] : null;
-  const recent = last && now - last.t < 400 ? last : null;
-  let b = null;
-  // Top modeli ağırdır: şut sırasında 2, diğer zamanlarda 3 karede bir çalışır; aradaki karelerde top rengiyle izlenir
-  if (ball && runBall) {
-    const t1 = performance.now();
-    try {
-      const r = ball.detectForVideo(pf.src, ts), k = pf.k;
-      const ds = (r.detections || []).map(d => { const bb = d.boundingBox; return { x: (bb.originX + bb.width / 2) * k, y: (bb.originY + bb.height / 2) * k, r: Math.max(bb.width, bb.height) / 2 * k, score: d.categories[0].score, src: "model" }; });
-      if (ds.length) { ds.sort((p, q) => recent ? Math.hypot(p.x - recent.x, p.y - recent.y) - Math.hypot(q.x - recent.x, q.y - recent.y) : q.score - p.score); b = ds[0]; }
-    } catch (e) {}
-    msBall = Math.round(ema(msBall || null, performance.now() - t1, 0.2));
-  }
-  if (!b && (colorAssist || (!runBall && recent))) b = colorSearch(recent);
-  if (b && recent) {
-    const jump = Math.hypot(b.x - recent.x, b.y - recent.y);
-    const sizeRatio = b.r / (recent.r || b.r);
-    if (jump > W() * 0.35 || sizeRatio > 2.5 || sizeRatio < 0.4) b = null; // ani sıçrama ya da boyut değişimi: yanlış tespit
-  }
-
-  // Top elde mi? Bırakış anı
-  if (b) {
-    const reach = Math.max(b.r * 2.2, (torso || b.r * 5) * 0.45);
-    b.held = wrists.some(w => Math.hypot(w.x - b.x, w.y - b.y) < reach);
-    b.t = now;
-    if (b.held) { lastHeld = { t: now, frame, x: b.x, y: b.y }; }
-    else if (heldPrev && lastHeld && recent && b.y < recent.y) {
-      release = { t: now, elbow: lastHeld.frame ? lastHeld.frame.el : null, form: readForm(now) };
-    }
-    heldPrev = b.held;
-    ballHist.push(b);
-  }
-  ballHist = ballHist.filter(p => now - p.t < 3000);
-  drawBall();
-
-  if (rim) { drawRim(); updateArm(b, now); shotLogic(b, recent, now); }
+  const pr = trkPredict(now);
+  if (pr && !pr.held && pr.age < 200) trail.push({ t: now, x: pr.x, y: pr.y });
+  drawBall(now, pr);
+  if (rim) drawRim();
   if (markingRim) drawRimClicks();
 }
 
@@ -659,7 +851,7 @@ function finishShot(make, now, info) {
   const rec = { make, auto: true, method: info.method, pos, trace, kneeMin: r0(s.form.kneeMin), elbowSet: r0(s.form.elbowSet), elbowRel: r0(s.form.elbowRel), releaseAngle: r0(releaseAngle), entryAngle: r0(entryAngle) };
   rec.cue = coachCue(rec);
   shots.push(rec);
-  lastFit = fit; lastFitUntil = now + 1500;
+  lastFit = fit; lastFitUntil = now + 1500; trailHoldUntil = now + 1300;
   banner(make ? "İsabet!" : "Kaçtı", 1200);
   $("hCue").textContent = rec.cue || (make ? "Güzel, aynen devam." : "");
   const madeNow = shots.filter(x => x.make).length;
@@ -725,22 +917,36 @@ function drawArc(fit, x0, x1) {
   for (let i = 0; i <= steps; i++) { const x = x0 + (x1 - x0) * i / steps, y = yAt(fit, x); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
   ctx.stroke(); ctx.setLineDash([]);
 }
-function drawBall() {
-  const pts = ballHist.filter(p => performance.now() - p.t < 1500);
-  if (pts.length > 1) {
-    ctx.strokeStyle = "rgba(255,138,61,.6)"; ctx.lineWidth = Math.max(2, W() / 400);
-    ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.stroke();
+// Topun arkasındaki yeşil iz: şut sırasında daha uzun kalır, sonra yavaşça kaybolur
+function drawTrail(now) {
+  const keep = (shot || now < trailHoldUntil) ? 2200 : 900;
+  trail = trail.filter((p) => now - p.t < 2500);
+  const pts = trail.filter((p) => now - p.t < keep);
+  if (pts.length < 2) return;
+  const lw = Math.max(3, W() / 200), jump = W() * 0.2;
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      if (Math.hypot(b.x - a.x, b.y - a.y) > jump) continue;
+      const al = Math.max(0, 1 - (now - b.t) / keep), grow = 0.35 + 0.65 * al;
+      ctx.strokeStyle = pass ? `rgba(140,255,180,${(0.95 * al).toFixed(3)})` : `rgba(52,211,120,${(0.32 * al).toFixed(3)})`;
+      ctx.lineWidth = pass ? lw * grow : lw * 3.2 * grow;
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    }
   }
+}
+function drawBall(now, pr) {
+  drawTrail(now);
   if (shot && rim) {
     const fit = fitParabola(shot.pts);
     if (fit) { const xs = shot.pts.map(p => p.x); const dir = Math.sign(xs[xs.length - 1] - xs[0]) || 1; drawArc(fit, xs[0], (rim.l + rim.r) / 2 + dir * rim.w); }
-  } else if (lastFit && performance.now() < lastFitUntil && rim) {
+  } else if (lastFit && now < lastFitUntil && rim) {
     drawArc(lastFit, lastFit.mx - rim.w * 4, lastFit.mx + rim.w * 4);
   }
-  const b = ballHist[ballHist.length - 1];
-  if (b && performance.now() - b.t < 200) {
-    ctx.strokeStyle = b.held ? "#F3F4F6" : "#FF8A3D"; ctx.lineWidth = Math.max(3, W() / 300);
-    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.stroke();
+  if (pr && pr.age < 250) {
+    ctx.strokeStyle = pr.held ? "#F3F4F6" : "#7BFFB0"; ctx.lineWidth = Math.max(3, W() / 300);
+    ctx.beginPath(); ctx.arc(pr.x, pr.y, pr.r, 0, Math.PI * 2); ctx.stroke();
   }
 }
 function drawRim() {
@@ -780,8 +986,11 @@ function setHand(h) { hand = h; $("handL").setAttribute("aria-pressed", String(h
 $("btnColor").onclick = () => { colorAssist = !colorAssist; $("btnColor").setAttribute("aria-pressed", String(colorAssist)); };
 $("btnFull").onclick = async () => {
   const want = !fullModel; $("btnFull").disabled = true; setStatus(want ? "Hassas model yükleniyor…" : "Hızlı modele dönülüyor…");
-  try { const p = await makeTask(PoseLandmarker, poseOpts(want ? POSE_FULL : POSE_LITE)); if (pose) pose.close(); pose = p; fullModel = want; setStatus(want ? "Hassas vücut modeli açık." : "Hızlı vücut modeli açık."); }
-  catch (e) { setStatus("Model değiştirilemedi; eski model kullanılmaya devam ediyor."); }
+  let ok = false;
+  if (detMode === "worker") ok = await new Promise((res) => { poseSwitch = res; worker.postMessage({ type: "pose", url: want ? POSE_FULL : POSE_LITE }); setTimeout(() => { if (poseSwitch === res) { poseSwitch = null; res(false); } }, 60000); });
+  else { try { const p = await makeTask(PoseLandmarker, poseOpts(want ? POSE_FULL : POSE_LITE)); if (pose) pose.close(); pose = p; ok = true; } catch (e) { ok = false; } }
+  if (ok) { fullModel = want; setStatus(want ? "Hassas vücut modeli açık." : "Hızlı vücut modeli açık."); }
+  else setStatus("Model değiştirilemedi; eski model kullanılmaya devam ediyor.");
   $("btnFull").setAttribute("aria-pressed", String(fullModel)); $("btnFull").disabled = false;
 };
 $("btnVoice").onclick = () => { voiceOn = !voiceOn; $("btnVoice").setAttribute("aria-pressed", String(voiceOn)); if (voiceOn) speak("Sesli geri bildirim açık."); else try { speechSynthesis.cancel(); } catch (e) {} };
