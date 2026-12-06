@@ -105,6 +105,11 @@
   .switch[aria-pressed="true"] { background: var(--accent); }
   .switch[aria-pressed="true"]::after { left: 24px; }
   @media (prefers-reduced-motion: reduce) { .switch::after { transition:none; } }
+  .diagbox { background: var(--bg); border-radius: 12px; padding: 10px 12px; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--muted); display:flex; flex-direction:column; gap:2px; word-break: break-word; }
+  .diagbtns { display:flex; gap:8px; flex-wrap:wrap; padding: 8px 0 4px; }
+  .diagbtns button { flex: 1 1 140px; min-height: 40px; font-size: 14px; }
+  .perfask { border: 2px solid var(--accent); }
+  .perfask .row button { flex: 1 1 120px; }
 </style>
 </head>
 <body>
@@ -153,6 +158,12 @@
     <button id="btnSlow" type="button" aria-pressed="true" aria-label="Yavaş oynat" disabled>0,5x</button>
   </div>
   <p id="rimInfo" class="muted center">Çember işaretlenmedi.</p>
+
+  <section class="card perfask" id="perfAsk" hidden aria-live="polite">
+    <p><b>Takip bu telefonda yavaş görünüyor.</b> Düzeltebilmek için geliştiriciye anonim bir performans raporu gönderilsin mi?</p>
+    <p class="muted">İçinde ad, e-posta, görüntü ya da ses yok; yalnızca telefon türü ve hız ölçümleri var.</p>
+    <div class="row"><button id="perfYes" class="primary" type="button">Gönder</button><button id="perfNo" type="button">Şimdi değil</button></div>
+  </section>
 
   <section class="card" aria-label="Sonuçlar">
     <div class="stats" aria-live="polite">
@@ -241,6 +252,12 @@
   <div class="set"><span id="lblFull">Hassas vücut modeli<small>Daha doğru ama daha yavaş</small></span>
     <button id="btnFull" class="switch" type="button" aria-pressed="false" aria-labelledby="lblFull" disabled></button>
   </div>
+  <div class="set"><span>Teşhis<small>Takip yavaşsa bu bilgileri gönder</small></span></div>
+  <div class="diagbox" id="diag"><div>Kamera açılınca ölçümler burada görünür.</div></div>
+  <div class="diagbtns">
+    <button id="btnDiagCopy" type="button">Raporu kopyala</button>
+    <button id="btnDiagSend" class="primary" type="button">Geliştiriciye gönder</button>
+  </div>
 </div>
 <script type="module">
 // Takip kütüphanesi sonradan yüklenir: inemezse sayfanın geri kalanı (video, renkle top takibi) yine çalışır
@@ -257,6 +274,12 @@ const BALL_MODELS = [
 
 // Hedef aralıklar
 const T = { knee: [110, 130], elbowSet: [70, 90], elbowRel: [160, 180], release: [44, 55], entry: [40, 60] };
+const VERSION = "takip 6";
+// Performans raporu için (herkese açık anahtar; yalnızca rapor eklemeye izin verir)
+const SB_URL = "https://rrclszekoyuorgnweriy.supabase.co", SB_KEY = "sb_publishable_Ii6hME2sydsTCpAn-sL90Q_fhcVQyXO";
+// Test anahtarları (adres çubuğuna ?nostream gibi eklenir; normal kullanımda boş)
+const DBG = new URLSearchParams(location.search);
+const TRACE = DBG.has("trace") ? [] : null;
 
 const $ = (id) => document.getElementById(id);
 const video = $("vid");
@@ -275,6 +298,10 @@ let shot = null, cooldownUntil = 0, armed = true, lastDecisionT = 0;
 const shots = []; let addedMade = 0, addedMiss = 0;
 let voiceOn = true, facing = "environment", wakeLock = null, goal = 0, goalDone = false, sessionStart = null;
 let fpsCount = 0, fpsT = 0, fps = 0, camFps = 0, camRes = "", frameNo = 0, msPose = 0, msBall = 0, lastLm = null, lastLmT = 0;
+// Gerçek kamera hızı (ekrana gelen kare sayısı) ve otomatik hafifletme
+let camFrames = 0, lastPresented = -1, camReal = 0, dropPct = 0, level = 0, levelAt = 0, calm = 0, downBlockUntil = 0, lastDownAt = 0;
+let camDown = false, srcStartAt = 0, lowLightShown = false, lastQualFrames = -1, workerErr = "", lastBallR = 0, lastFastObsT = 0, burnMs = +(DBG.get("burn") || 0);
+const perfHist = []; const levelLog = [];
 const HIST_KEY = "greenai.sessions";
 
 const setStatus = (t) => { $("status").textContent = t; };
@@ -305,17 +332,18 @@ function initWorker() {
     if (typeof Worker === "undefined" || typeof createImageBitmap === "undefined") { resolve(false); return; }
     let w = null, done = false, to = null;
     const finish = (ok) => { if (done) return; done = true; clearTimeout(to); if (!ok && w) { try { w.terminate(); } catch (e) {} } resolve(ok); };
-    to = setTimeout(() => finish(false), 240000); // ilk açılışta modeller mobil veriyle yavaş inebilir
-    try { w = new Worker("det-worker.js?v=2"); } catch (e) { finish(false); return; }
-    w.onerror = () => finish(false);
+    to = setTimeout(() => { workerErr = "zaman aşımı"; finish(false); }, 240000); // ilk açılışta modeller mobil veriyle yavaş inebilir
+    try { w = new Worker("det-worker.js?v=3"); } catch (e) { workerErr = "açılamadı"; finish(false); return; }
+    w.onerror = (e) => { workerErr = "yüklenemedi " + ((e && e.message) || ""); finish(false); };
     w.onmessage = (e) => {
       const m = e.data;
       if (m.type === "ready") {
         worker = w; detMode = "worker"; havePose = true; haveBall = !!m.ball; wInfo = (m.gpu ? " GPU" : " CPU") + (m.how === "cjs" ? " (eski yol)" : "");
+        if (m.errs && m.errs.length && !m.gpu) workerErr = m.errs.join(" | ");
         w.onmessage = onWorkerMsg; w.onerror = () => { detBusy = false; };
         modelsReady(haveBall);
         finish(true);
-      } else if (m.type === "fail") { console.warn("Green AI worker", m.err); finish(false); }
+      } else if (m.type === "fail") { workerErr = m.err + (m.errs && m.errs.length ? " | " + m.errs.join(" | ") : ""); console.warn("Green AI worker", workerErr); finish(false); }
     };
     w.postMessage({ type: "init", mp: MP_URL, wasm: WASM, pose: POSE_LITE, balls: BALL_MODELS });
   });
@@ -353,12 +381,12 @@ setTimeout(() => { if (!modelsDone) setStatus("Modeller hâlâ yükleniyor… " 
 // ---------- Kaynaklar ----------
 async function startCamera() {
   stopSource();
-  // 60 kare/sn'yi zorla: önce 720p, olmazsa daha düşük çözünürlükte 60, en son telefonun verebildiği
+  // Hedef tam 30 kare/sn (60'a zorlamak telefonu yorar ve kare kaçırtır). Önce 720p; olmazsa telefonun verebildiği.
   const tries = [
-    { width: { ideal: 960 }, height: { ideal: 540 }, frameRate: { min: 50, ideal: 60 } },
-    { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { min: 50, ideal: 60 } },
-    { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { min: 50, ideal: 60 } },
-    { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } }
+    { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, min: 24 } },
+    { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+    { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
+    {}
   ];
   stream = null; let denied = false;
   for (const v of tries) {
@@ -370,6 +398,7 @@ async function startCamera() {
   video.srcObject = stream; video.playbackRate = 1;
   try { await video.play(); } catch (e) {}
   onSourceReady(false);
+  fastAttachStream();
   $("btnFlip").disabled = false;
   keepAwake();
   speak(L("Kamera hazır. Çemberi işaretle.", "Camera ready. Mark the rim."));
@@ -377,7 +406,7 @@ async function startCamera() {
 async function keepAwake() {
   try { if ("wakeLock" in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request("screen"); wakeLock.addEventListener("release", () => { wakeLock = null; }); } } catch (e) {}
 }
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && stream) keepAwake(); });
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && stream) { keepAwake(); lastFastMsgAt = performance.now(); fastStreamAt = performance.now(); } });
 function startFile(f) {
   stopSource();
   setStatus("Video açılıyor: " + f.name);
@@ -391,13 +420,16 @@ function startFile(f) {
   video.src = URL.createObjectURL(f);
 }
 function stopSource() {
+  fastDetachStream();
   if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
-  camFps = 0; camRes = "";
+  camFps = 0; camRes = ""; camDown = false;
   if (wakeLock) { try { wakeLock.release(); } catch (e) {} wakeLock = null; }
   $("btnFlip").disabled = true;
   video.pause(); video.removeAttribute("src"); video.srcObject = null;
   ballHist = []; poseHist = []; shot = null; release = null; lastHeld = null; heldPrev = false; lastVideoTime = -1;
-  trk.obs = []; trail = []; lastObsT = 0; lastLm = null; lastFrame = null; lastWrists = [];
+  trk.obs = []; trail = []; lastObsT = 0; lastLm = null; lastFrame = null; lastWrists = []; lastBallR = 0;
+  lastPresented = -1; camFrames = 0; perfHist.length = 0; vw = 0; vh = 0;
+  if (fastW) fastW.postMessage({ type: "reset" });
 }
 function onSourceReady(isFile) {
   sizeCanvas();
@@ -408,10 +440,21 @@ function onSourceReady(isFile) {
   $("bar").hidden = false; setStep(2);
   $("hud").hidden = false; $("btnFs").hidden = false;
   if (!sessionStart) sessionStart = Date.now();
+  srcStartAt = performance.now(); lowLightShown = false; levelAt = srcStartAt; calm = 0; downBlockUntil = 0; lastDownAt = 0;
+  level = DBG.has("level") ? clampN(+DBG.get("level") || 0, 0, 3) : 0; levelLog.length = 0; applyCanvasSize();
+  fpsT = Math.round(performance.now()); fpsCount = 0; camFrames = 0; detN = 0; fastN = 0; lastQualFrames = -1;
   if (!running) {
     running = true;
-    if (video.requestVideoFrameCallback) { const tick = () => { processFrame(); video.requestVideoFrameCallback(tick); }; video.requestVideoFrameCallback(tick); }
-    else requestAnimationFrame(loop);
+    // Her yeni kamera karesinde bir kez çalışır. Önce bir sonraki kare istenir: bir hata olsa bile döngü durmaz.
+    if (video.requestVideoFrameCallback) {
+      const tick = (t, md) => {
+        video.requestVideoFrameCallback(tick);
+        if (md && typeof md.presentedFrames === "number") { const d = lastPresented >= 0 ? md.presentedFrames - lastPresented : 1; camFrames += d > 0 && d < 30 ? d : 1; lastPresented = md.presentedFrames; }
+        else camFrames++;
+        try { processFrame(true); } catch (e) { console.warn("Green AI kare", e); }
+      };
+      video.requestVideoFrameCallback(tick);
+    } else requestAnimationFrame(loop);
   }
 }
 
@@ -420,9 +463,21 @@ function onSourceReady(isFile) {
 let vw = 0, vh = 0, cs = 1;
 const W = () => vw || canvas.width, H = () => vh || canvas.height;
 function sizeCanvas() {
+  const ow = vw, oh = vh;
   vw = video.videoWidth; vh = video.videoHeight;
-  cs = Math.min(1, 960 / Math.max(vw, vh, 1));
-  canvas.width = Math.round(vw * cs); canvas.height = Math.round(vh * cs);
+  if (ow && oh && (ow !== vw || oh !== vh)) {
+    if (rim && Math.abs(ow / oh - vw / vh) < 0.02) { const k = vw / ow; rim = { l: rim.l * k, r: rim.r * k, y: rim.y * k, w: rim.w * k }; }   // sadece çözünürlük değişti
+    else if (rim) { rim = null; markingRim = false; $("rimInfo").textContent = "Telefon döndü: çemberi yeniden işaretle."; banner("Telefon döndü: çemberi yeniden işaretle.", 3000); setStep(2); }
+    trk.obs = []; trail = []; ballHist = []; shot = null; lastBallR = 0; lastFit = null;
+  }
+  applyCanvasSize();
+}
+function applyCanvasSize() {
+  // Çizim katmanı en fazla 960 piksel (telefon zorlanırsa 640); koordinatlar yine video pikseli
+  if (!vw) return;
+  cs = Math.min(1, (level >= 2 ? 640 : 960) / Math.max(vw, vh, 1));
+  const w = Math.round(vw * cs), h = Math.round(vh * cs);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
 }
 function angle(a, b, c) {
   const v1 = [(a.x - b.x) * W(), (a.y - b.y) * H()], v2 = [(c.x - b.x) * W(), (c.y - b.y) * H()];
@@ -472,18 +527,17 @@ function colorSearch(near) {
   if (near) { const r = Math.max(12, near.r * k * 4); x0 = Math.max(0, Math.floor(near.x * k - r)); y0 = Math.max(0, Math.floor(near.y * k - r)); x1 = Math.min(sw, Math.ceil(near.x * k + r)); y1 = Math.min(shh, Math.ceil(near.y * k + r)); }
   if (x1 <= x0 || y1 <= y0) return null;
   const data = sctx.getImageData(x0, y0, x1 - x0, y1 - y0).data, w = x1 - x0;
-  const cell = 6, cells = new Map();
+  const cell = 6, cells = new Map(), xs = [], ys = [];
   for (let i = 0, p = 0; i < data.length; i += 4, p++) {
-    const r = data[i] / 255, g = data[i + 1] / 255, b = data[i + 2] / 255;
-    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), dl = mx - mn;
-    if (mx < 0.35 || dl / mx < 0.55 || mx !== r) continue;
-    const h = 60 * (((g - b) / dl) % 6);
-    if (h < 5 || h > 28) continue;
+    if (!isBallColor(data[i], data[i + 1], data[i + 2])) continue;
     const x = p % w, y = (p / w) | 0, key = ((x / cell) | 0) + "," + ((y / cell) | 0);
+    xs.push(x); ys.push(y);
     const c = cells.get(key) || { n: 0, sx: 0, sy: 0 }; c.n++; c.sx += x; c.sy += y; cells.set(key, c);
   }
   let best = null; for (const c of cells.values()) if (!best || c.n > best.n) best = c;
   if (!best || best.n < 5) return null;
+  const reK = expR(null) ? expR(null) * k : 0, rad = Math.max(2, reK || Math.sqrt(best.n / Math.PI));
+  if (!denseMain(xs, ys, best.sx / best.n, best.sy / best.n, rad)) return null;
   return { x: (x0 + best.sx / best.n) / k, y: (y0 + best.sy / best.n) / k, r: Math.max(6, Math.sqrt(best.n / Math.PI) / k * 1.4), src: "renk" };
 }
 
@@ -516,10 +570,11 @@ function cropSq(cx, cy, size) {
 // küçük ve uzaktaki top böylece modele büyük görünür ve çok daha iyi bulunur.
 function planJob(now) {
   const pr = trkPredict(now), locked = !!(pr && pr.age < 350);
+  const fastFresh = now - lastFastObsT < 150;   // hızlı takip topu zaten görüyor: model daha çok vücuda baksın
   jobNo++;
   let wantPose;
   if (shot) wantPose = jobNo % 5 === 0;
-  else if (locked) wantPose = jobNo % 3 === 0;
+  else if (locked) wantPose = fastFresh ? jobNo % 3 !== 0 : jobNo % 3 === 0;
   else wantPose = jobNo % 2 === 0;
   wantPose = wantPose && havePose;
   let wantBall = !wantPose && haveBall;
@@ -533,9 +588,13 @@ function planJob(now) {
   }
   return { wantPose, wantBall, rect };
 }
+// Model iş yükü sınırı: telefon ısınıp yavaşlamasın, ekran kartı görüntüye de yetsin (seviye arttıkça daha seyrek)
+const DUTY = [0.15, 0.35, 0.6, 1.0], LOCALF = [2.3, 3, 4, 5.5];
+let lastResAt = 0, lastJobMs = 0;
 async function sendJob(now) {
   if (!detMode || detBusy || !video.videoWidth) return;
   if (detMode === "local" && now - detSentAt < localGap) return;
+  if (detMode === "worker" && now - lastResAt < lastJobMs * DUTY[level]) return;
   const p = planJob(now);
   if (!p.wantPose && !p.wantBall) return;
   detBusy = true; detSentAt = now;
@@ -564,21 +623,24 @@ function runLocal(m) {
       out.iw = m.ballImg.width; out.ih = m.ballImg.height; out.msBall = performance.now() - t1;
     }
   } catch (e) {}
-  localGap = Math.max(100, (performance.now() - t0) * 2.3); // arka plan yoksa: zamanın en az %70'i ekrana kalsın; aradaki kareleri top izleyici doldurur
+  localGap = Math.max(100, (performance.now() - t0) * LOCALF[level]); // arka plan yoksa: zamanın en az %57'si ekrana kalsın; aradaki kareleri hızlı takip doldurur
   onResult(out);
 }
 function onResult(m) {
   detBusy = false; detN++;
+  lastResAt = performance.now(); lastJobMs = ema(lastJobMs || null, lastResAt - m.t, 0.3);
   if (m.msPose !== undefined) msPose = Math.round(ema(msPose || null, m.msPose, 0.2));
   if (m.msBall !== undefined) msBall = Math.round(ema(msBall || null, m.msBall, 0.2));
   if (m.lm !== undefined) onPose(m.lm, m.t);
   if (m.dets && m.rect) {
     const rc = m.rect, kx = rc.w / m.iw, ky = rc.h / m.ih, md = Math.min(W(), H());
     const ds = m.dets.map((d) => ({ x: rc.x + (d.x + d.w / 2) * kx, y: rc.y + (d.y + d.h / 2) * ky, r: Math.max(d.w * kx, d.h * ky) / 2, score: d.s, src: "model" }))
-      .filter((d) => d.r > 2 && d.r < md * 0.25);
+      // top, çemberin yaklaşık yarısı kadar: çok küçük ya da çok büyük "top"lar yanlış tespittir
+      .filter((d) => d.r > 2 && d.r < md * 0.25 && (!rim || (d.r > rim.w * 0.08 && d.r < rim.w * 0.9)));
     if (ds.length) {
       const pr = trkPredict(m.t);
       ds.sort((p, q) => (pr && pr.age < 400) ? Math.hypot(p.x - pr.x, p.y - pr.y) - Math.hypot(q.x - pr.x, q.y - pr.y) : q.score - p.score);
+      lastBallR = ds[0].r;
       onObs({ ...ds[0], t: m.t });
     }
   }
@@ -603,7 +665,7 @@ const trk = { obs: [] };
 function trkAdd(o) {
   const a = trk.obs; let i = a.length;
   while (i > 0 && a[i - 1].t > o.t) i--;
-  a.splice(i, 0, { t: o.t, x: o.x, y: o.y, r: o.r, held: !!o.held, w: o.src === "model" ? 1 : 0.7 });
+  a.splice(i, 0, { t: o.t, x: o.x, y: o.y, r: o.r, held: !!o.held, w: o.w || (o.src === "model" ? 1 : 0.7) });
   const newest = a[a.length - 1].t;
   while (a.length && newest - a[0].t > 1000) a.shift();
 }
@@ -647,7 +709,9 @@ function trkPredict(t) {
 function onObs(o) {
   const pr = trkPredict(o.t);
   if (pr && pr.age < 400) {
-    const gate = Math.max(pr.r * 4, W() * 0.06) + Math.hypot(pr.vx, pr.vy) * 0.12;
+    let gate = Math.max(pr.r * 4, W() * 0.06) + Math.hypot(pr.vx, pr.vy) * 0.12;
+    // Elden çıkış: top bir anda hızlanır. Top eldeyken ya da duruyorken arama alanı, gerçek bir şutun o sürede gidebileceği kadar büyür.
+    if (pr.held || (!pr.vx && !pr.vy)) gate = Math.max(gate, W() * (0.07 + 1.4 * Math.max(0, o.t - (trk.obs.length ? trk.obs[trk.obs.length - 1].t : o.t)) / 1000));
     const sr = o.r / (pr.r || o.r);
     const off = Math.hypot(o.x - pr.x, o.y - pr.y) > gate || sr > 2.5 || sr < 0.4;
     if (off && !(o.src === "model" && o.score > 0.55 && pr.age > 150)) return; // ani sıçrama: büyük ihtimalle yanlış tespit
@@ -695,7 +759,14 @@ function colorROI(pr) {
   let n = 0, sx = 0, sy = 0; const lim = (rk * 1.5 + 2) ** 2;
   for (let j = 0; j < xs.length; j++) { const dx = xs[j] - cx, dy = ys[j] - cy; if (dx * dx + dy * dy <= lim) { n++; sx += xs[j]; sy += ys[j]; } }
   if (n < Math.max(4, expect * 0.15) || n > expect * 3 + 30) return null;
+  if (!denseMain(xs, ys, sx / n, sy / n, rk)) return null;
   return { x: x0 + sx / n / k, y: y0 + sy / n / k, r: clampN(Math.sqrt(n / Math.PI) / k, pr.r * 0.6, pr.r * 1.6), src: "renk" };
+}
+// Top dolu bir turuncu lekedir; ahşap parkedeki seyrek benekler elenir
+function denseMain(xs, ys, cx, cy, r) {
+  const rr = Math.max(1.5, r * 1.1), lim = rr * rr; let k = 0;
+  for (let j = 0; j < xs.length; j++) { const dx = xs[j] - cx, dy = ys[j] - cy; if (dx * dx + dy * dy <= lim) k++; }
+  return k >= Math.max(4, 0.3 * Math.PI * lim);
 }
 function colorTrackSync(now) {
   const pr = trkPredict(now);
@@ -709,128 +780,261 @@ function colorTrackSync(now) {
   return null;
 }
 
-// --- Renk takibi ayrı bir iş parçacığında: kamera karesini piksel piksel okumak telefonda pahalı, ekranı bekletmesin ---
-const COLOR_SRC = `
-let cv = null, cx = null;
-function isBall(R, G, B) {
-  const r = R / 255, g = G / 255, b = B / 255, mx = Math.max(r, g, b), mn = Math.min(r, g, b), dl = mx - mn;
-  if (mx < 0.35 || dl / mx < 0.55 || mx !== r) return false;
-  const h = 60 * (((g - b) / dl) % 6);
-  return h >= 5 && h <= 28;
+// --- Hızlı takip (fast-worker.js): her karede hareket + renk, ayrı iş parçacığında ---
+// Kareler mümkünse kameradan doğrudan oraya akar (Chrome, Safari 18); değilse her karede küçük bir kopya gönderilir.
+let fastW = null, fastMode = "", fastBusy = false, fastBusyAt = 0, fastErr = "", fastClone = null, fastN = 0, fastRate = 0, fastMs = 0;
+let fastStreamAt = 0, lastFastMsgAt = 0, checkId = 0, checkBad = 0, checkTick = 0, motionFrac = 0;
+const WM = 320, cvFastA = document.createElement("canvas"), cvFastB = document.createElement("canvas");
+function initFast() {
+  if (DBG.has("nofast") || typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined" || typeof createImageBitmap === "undefined") return;
+  try { fastW = new Worker("fast-worker.js?v=1"); } catch (e) { fastW = null; fastErr = "açılamadı"; return; }
+  fastW.onmessage = onFast;
+  fastW.onerror = (e) => { fastErr = "hata " + ((e && e.message) || ""); fastW = null; fastMode = ""; fastBusy = false; if (fastClone) { try { fastClone.stop(); } catch (x) {} fastClone = null; } };
+  fastW.postMessage({ type: "init", origin: performance.timeOrigin });
+  fastMode = "kare";
 }
-function roi(d, w, m) {
-  const xs = [], ys = [];
-  for (let i = 0, p = 0; i < d.length; i += 4, p++) if (isBall(d[i], d[i + 1], d[i + 2])) { xs.push(p % w); ys.push((p / w) | 0); }
-  const rk = m.rk, expect = Math.PI * rk * rk;
-  if (xs.length < Math.max(4, expect * 0.15)) return null;
-  let cx0 = xs.reduce((s, v) => s + v, 0) / xs.length, cy0 = ys.reduce((s, v) => s + v, 0) / ys.length;
-  cx0 = (cx0 + m.px) / 2; cy0 = (cy0 + m.py) / 2;
-  let n = 0, sx = 0, sy = 0; const lim = (rk * 1.5 + 2) ** 2;
-  for (let j = 0; j < xs.length; j++) { const dx = xs[j] - cx0, dy = ys[j] - cy0; if (dx * dx + dy * dy <= lim) { n++; sx += xs[j]; sy += ys[j]; } }
-  if (n < Math.max(4, expect * 0.15) || n > expect * 3 + 30) return null;
-  return { cx: sx / n, cy: sy / n, n };
-}
-function full(d, w) {
-  const cell = 6, cells = new Map();
-  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
-    if (!isBall(d[i], d[i + 1], d[i + 2])) continue;
-    const x = p % w, y = (p / w) | 0, key = ((x / cell) | 0) + "," + ((y / cell) | 0);
-    const c = cells.get(key) || { n: 0, sx: 0, sy: 0 }; c.n++; c.sx += x; c.sy += y; cells.set(key, c);
-  }
-  let best = null; for (const c of cells.values()) if (!best || c.n > best.n) best = c;
-  if (!best || best.n < 5) return null;
-  return { cx: best.sx / best.n, cy: best.sy / best.n, n: best.n };
-}
-self.onmessage = (e) => {
-  const m = e.data; let res = null, fail = false;
+function fastAttachStream() {
+  if (!fastW || !stream || DBG.has("nostream")) return;
+  const track = stream.getVideoTracks()[0]; if (!track) return;
+  let clone = null;
   try {
-    const w = m.bmp.width, h = m.bmp.height;
-    if (!cv) { cv = new OffscreenCanvas(w, h); cx = cv.getContext("2d", { willReadFrequently: true }); }
-    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
-    cx.drawImage(m.bmp, 0, 0);
-    const d = cx.getImageData(0, 0, w, h).data;
-    res = m.mode === "roi" ? roi(d, w, m) : full(d, w);
-  } catch (err) { fail = !cx; }
-  try { m.bmp.close(); } catch (err) {}
-  self.postMessage({ fail, res, mode: m.mode, t: m.t, x0: m.x0, y0: m.y0, k: m.k, prr: m.prr });
-};
-`;
-let colorW = null, colorBusy = false, colorBusyAt = 0;
-try {
-  if (typeof OffscreenCanvas !== "undefined" && typeof createImageBitmap !== "undefined" && typeof Worker !== "undefined") {
-    colorW = new Worker(URL.createObjectURL(new Blob([COLOR_SRC], { type: "text/javascript" })));
-    colorW.onmessage = onColor;
-    colorW.onerror = () => { colorW = null; colorBusy = false; };
+    clone = track.clone();
+    if (typeof MediaStreamTrackProcessor === "function") {          // Chrome: kare akışı iş parçacığına taşınır
+      const proc = new MediaStreamTrackProcessor({ track: clone, maxBufferSize: 2 });
+      fastW.postMessage({ type: "stream", readable: proc.readable }, [proc.readable]);
+      fastClone = clone;
+    } else {                                                          // Safari 18: kameranın kopyası iş parçacığına taşınır
+      fastW.postMessage({ type: "track", track: clone }, [clone]);
+      fastClone = null;
+    }
+    fastMode = "akış?"; fastStreamAt = performance.now(); lastFastMsgAt = fastStreamAt; checkBad = 0;
+  } catch (e) {
+    try { if (clone) clone.stop(); } catch (x) {}
+    fastClone = null; fastMode = "kare"; fastErr = "akış: " + String((e && e.message) || e).slice(0, 60);
   }
-} catch (e) { colorW = null; }
-const cvColor = document.createElement("canvas");
-let colorDirect = true;
-async function grabBitmap(rect, dw, dh) {
-  if (colorDirect) {
-    try { return await createImageBitmap(video, rect.x, rect.y, rect.w, rect.h, { resizeWidth: dw, resizeHeight: dh, resizeQuality: "low" }); }
-    catch (e) { colorDirect = false; }
-  }
-  if (cvColor.width !== dw || cvColor.height !== dh) { cvColor.width = dw; cvColor.height = dh; }
-  cvColor.getContext("2d").drawImage(video, rect.x, rect.y, rect.w, rect.h, 0, 0, dw, dh);
-  return await createImageBitmap(cvColor);
 }
-function onColor(e) {
-  const m = e.data; colorBusy = false;
-  if (m.fail) { colorW = null; return; }
-  if (!m.res) return;
-  const x = m.x0 + m.res.cx / m.k, y = m.y0 + m.res.cy / m.k;
-  const r = m.mode === "roi" ? clampN(Math.sqrt(m.res.n / Math.PI) / m.k, m.prr * 0.6, m.prr * 1.6) : Math.max(6, Math.sqrt(m.res.n / Math.PI) / m.k * 1.4);
-  onObs({ x, y, r, src: "renk", t: m.t });
+function fastDetachStream() {
+  if (fastW && (fastMode === "akış" || fastMode === "akış?")) fastW.postMessage({ type: "stop" });
+  if (fastClone) { try { fastClone.stop(); } catch (e) {} fastClone = null; }
+  if (fastW) fastMode = "kare";
 }
-function colorTrack(now) {
-  if (!colorW) return colorTrackSync(now);
-  if (colorBusy && now - colorBusyAt < 300) return null;
-  const pr = trkPredict(now);
-  let job = null;
-  if (pr && pr.age < 400) {
-    const half = clampN(pr.r * 3.2, 14, Math.min(W(), H()) / 3);
-    const x0 = Math.round(clampN(pr.x - half, 0, W() - 4)), y0 = Math.round(clampN(pr.y - half, 0, H() - 4));
-    const x1 = Math.round(clampN(pr.x + half, x0 + 4, W())), y1 = Math.round(clampN(pr.y + half, y0 + 4, H()));
-    const sw = x1 - x0, sh = y1 - y0, k = Math.min(1, 64 / Math.max(sw, sh));
-    job = { mode: "roi", rect: { x: x0, y: y0, w: sw, h: sh }, dw: Math.max(4, Math.round(sw * k)), dh: Math.max(4, Math.round(sh * k)), x0, y0, k, px: (pr.x - x0) * k, py: (pr.y - y0) * k, rk: pr.r * k, prr: pr.r };
-  } else if (colorAssist && frameNo % 3 === 0) {
-    const dw = 192, dh = Math.round(192 * H() / W()), k = dw / W();
-    job = { mode: "full", rect: { x: 0, y: 0, w: W(), h: H() }, dw, dh, x0: 0, y0: 0, k, prr: 0 };
+function onFast(e) {
+  const m = e.data;
+  if (m.type === "obs") {
+    if (m.bm) fastBusy = false;
+    if (m.fail) { fastErr = m.err || "çizim yok"; try { fastW.terminate(); } catch (x) {} fastW = null; fastMode = ""; return; }
+    if (m.mode === "kare" && fastMode === "akış") return;   // akış çalışıyor: eski kopyanın sonucu
+    if (m.mode === "akış") lastFastMsgAt = performance.now();
+    if (m.mode === "akış" && fastMode !== "akış") return;   // akış henüz doğrulanmadı
+    fastN++; fastMs = ema(fastMs || null, m.ms, 0.1); motionFrac = m.mf || 0;
+    if (m.dbg && TRACE) for (const d of m.dbg) TRACE.push(['F', Math.round(m.t), d, m.none ? null : [Math.round(m.x), Math.round(m.y), m.src]]);
+    if (!m.none) { lastFastObsT = m.t; onObs({ x: m.x, y: m.y, r: m.r, src: m.src, w: m.w, t: m.t }); }
+  } else if (m.type === "stream-ok") { if (fastMode === "akış?") fastCheck(true); }   // önce yön denetimi
+  else if (m.type === "stream-bad") { fastErr = "akış: " + (m.why || ""); fastDetachStream(); }
+  else if (m.type === "check") {
+    // Akıştaki görüntü ekrandakiyle aynı yönde mi? (ters ya da aynalı gelirse yedek yola geç)
+    const bad = m.c0 !== null && m.c0 < 0.5 && ((m.c180 !== null && m.c180 > m.c0 + 0.15) || (m.cfh !== null && m.cfh > m.c0 + 0.15));
+    if (bad) { if (fastMode === "akış?" || ++checkBad >= 2) { fastErr = "akış görüntüsü ters"; fastDetachStream(); } }
+    else { checkBad = 0; if (fastMode === "akış?") fastMode = "akış"; }
   }
-  if (!job) return null;
-  colorBusy = true; colorBusyAt = now;
-  grabBitmap(job.rect, job.dw, job.dh).then((bmp) => {
-    if (!colorW) { try { bmp.close(); } catch (e) {} colorBusy = false; return; }
-    const { rect, dw, dh, ...msg } = job;
-    colorW.postMessage({ ...msg, t: now, bmp }, [bmp]);
-  }).catch(() => { colorBusy = false; });
-  return null;
+}
+async function fastCheck(first) {
+  if (!fastW || !(fastMode === "akış" || (first && fastMode === "akış?"))) return;
+  try { const bmp = await createImageBitmap(video, { resizeWidth: 32, resizeHeight: 18, resizeQuality: "low" }); if (fastW) fastW.postMessage({ type: "check", id: ++checkId, bmp }, [bmp]); else bmp.close(); } catch (e) {}
+}
+function roiRect(pr) {
+  const half = clampN(pr.r * 3.2, 14, Math.min(W(), H()) / 3);
+  const x0 = Math.round(clampN(pr.x - half, 0, W() - 4)), y0 = Math.round(clampN(pr.y - half, 0, H() - 4));
+  const x1 = Math.round(clampN(pr.x + half, x0 + 4, W())), y1 = Math.round(clampN(pr.y + half, y0 + 4, H()));
+  const sw = x1 - x0, sh = y1 - y0, k = Math.min(1, 64 / Math.max(sw, sh));
+  return { x0, y0, sw, sh, k, dw: Math.max(4, Math.round(sw * k)), dh: Math.max(4, Math.round(sh * k)), px: (pr.x - x0) * k, py: (pr.y - y0) * k, rk: pr.r * k };
+}
+// Topun beklenen yarıçapı: izleniyorsa izdeki boyut, değilse son model tespiti, o da yoksa çemberin dörtte biri
+function expR(pr) { return (pr && pr.age < 400 ? pr.r : (lastBallR || (rim ? rim.w * 0.25 : 0))) || null; }
+function fastHint(now) {
+  const pr = trkPredict(now), p = pr && pr.age < 400 ? { x: pr.x, y: pr.y, r: pr.r, vx: pr.vx, vy: pr.vy, age: pr.age, held: !!pr.held } : null;
+  return { vw: W(), vh: H(), t: now, pred: p, rExp: expR(pr), colorAssist, motion: !DBG.has("nomotion"), dbg: DBG.has("fastdbg") };
+}
+let smallDirect = true;
+async function grabSmall(rect, dw, dh, cv) {
+  if (smallDirect) {
+    try {
+      return rect ? await createImageBitmap(video, rect.x, rect.y, rect.w, rect.h, { resizeWidth: dw, resizeHeight: dh, resizeQuality: "medium" })
+                  : await createImageBitmap(video, { resizeWidth: dw, resizeHeight: dh, resizeQuality: "medium" });
+    } catch (e) { smallDirect = false; }
+  }
+  if (cv.width !== dw || cv.height !== dh) { cv.width = dw; cv.height = dh; }
+  const c = cv.getContext("2d");
+  if (rect) c.drawImage(video, rect.x, rect.y, rect.w, rect.h, 0, 0, dw, dh); else c.drawImage(video, 0, 0, dw, dh);
+  return await createImageBitmap(cv);
+}
+function fastStep(now) {
+  if (fastMode === "akış" || fastMode === "akış?") fastW.postMessage({ type: "hint", ...fastHint(now) });
+  if (fastMode === "akış") return;                                   // kareler zaten doğrudan gidiyor
+  if (fastBusy && now - fastBusyAt < 300) return;
+  if (level >= 2 && frameNo % 2) return;                             // telefon zorlanıyor: iki karede bir
+  const h = fastHint(now), rm = level === 0 && h.pred ? roiRect(h.pred) : null;
+  fastBusy = true; fastBusyAt = now;
+  // Küçük kopya iki kat büyük istenir; iş parçacığı onu yumuşatarak küçültür (kamera gürültüsü ortalanır)
+  const fw2 = Math.min(W(), WM * 2), fh = Math.max(4, Math.round(fw2 * H() / W()));
+  Promise.all([grabSmall(null, fw2, fh, cvFastA), rm ? grabSmall({ x: rm.x0, y: rm.y0, w: rm.sw, h: rm.sh }, rm.dw, rm.dh, cvFastB) : null]).then(([full, roi]) => {
+    if (!fastW) { try { full.close(); if (roi) roi.close(); } catch (e) {} fastBusy = false; return; }
+    fastW.postMessage({ type: "frame", t: now, full, roi, rm, vw: W(), vh: H(), pred: h.pred, rExp: h.rExp, colorAssist: h.colorAssist, motion: h.motion, dbg: h.dbg }, [full, roi].filter(Boolean));
+  }).catch(() => { fastBusy = false; });
 }
 
+// ---------- Kare döngüsü, ölçüm ve otomatik hafifletme ----------
 let mainMs = 0, wInfo = "";
-function processFrame() {
-  if (video.readyState < 2 || video.currentTime === lastVideoTime) return;
-  const tStart = performance.now();
+function processFrame(fromVfc) {
+  if (video.readyState < 2) return;
+  if (!fromVfc) {                                                    // yedek döngü (eski tarayıcı): yeni kare var mı?
+    if (video.currentTime === lastVideoTime) return;
+    const q = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : null;
+    if (q && lastQualFrames >= 0) camFrames += Math.max(1, q.totalVideoFrames - lastQualFrames); else camFrames++;
+    if (q) lastQualFrames = q.totalVideoFrames;
+  }
   lastVideoTime = video.currentTime;
+  const tStart = performance.now();
   if (video.videoWidth && (video.videoWidth !== vw || video.videoHeight !== vh)) sizeCanvas(); // telefon döndürülünce
   const now = nowTs();
-  frameNo++;
-  fpsCount++;
-  if (now - fpsT > 1000) {
-    fps = Math.round(fpsCount * 1000 / (now - fpsT)); detRate = Math.round(detN * 1000 / (now - fpsT)); fpsCount = 0; detN = 0; fpsT = now;
-    const low = fps && fps < 20;
-    $("hFps").style.color = low ? "var(--bad)" : "var(--muted)";
-    $("hFps").textContent = (stream ? `Görüntü ${camFps || "?"} kare/sn (${camRes}) · ` : "") + `takip ${fps} kare/sn · ${detMode === "worker" ? "arka plan" + wInfo : (detMode === "local" ? "yerel" : "model yok")}${colorW ? " + renk" : ""} · ana ${Math.round(mainMs)} ms · vücut ${msPose} ms, top ${msBall} ms` + (low ? `: hassas modeli kapat${stream ? "" : " ya da yavaş oynat"}.` : "");
-    if (sessionStart) { const sec = Math.floor((Date.now() - sessionStart) / 1000); $("hTime").textContent = String(Math.floor(sec / 60)).padStart(2, "0") + ":" + String(sec % 60).padStart(2, "0"); }
-  }
+  frameNo++; fpsCount++;
+  if (now - fpsT > 1000) secondTick(now);
   sendJob(now);
-  const c = colorTrack(now);
-  if (c) onObs({ ...c, t: now });
+  if (fastW) fastStep(now);
+  else { const c = colorTrackSync(now); if (c) onObs({ ...c, t: now }); }
   if (rim && shot) shotLogic(null, null, now); // süre dolumları ve bekleyen kararlar
   if (rim && !shot) updateArm(null, now);
   draw(now);
+  if (burnMs) { const e = performance.now() + burnMs; while (performance.now() < e); }   // test: yavaş telefon benzetimi
   mainMs = ema(mainMs || null, performance.now() - tStart, 0.1);
 }
+function secondTick(now) {
+  const dt = now - fpsT;
+  fps = Math.round(fpsCount * 1000 / dt); detRate = Math.round(detN * 1000 / dt); fastRate = Math.round(fastN * 1000 / dt);
+  camReal = Math.max(fps, Math.round(camFrames * 1000 / dt));
+  if (stream && camFps && camReal > camFps * 1.2) camReal = Math.max(fps, camFps);   // ölçüm güvenilmez: kamera ayarını aşamaz
+  dropPct = camReal ? Math.max(0, Math.round((1 - fps / camReal) * 100)) : 0;
+  fpsCount = 0; detN = 0; fastN = 0; camFrames = 0; fpsT = now;
+  const t = performance.now(), warm = t - srcStartAt > 3000;
+  if (warm) { perfHist.push({ fps, cam: camReal, drop: dropPct, main: mainMs }); if (perfHist.length > 30) perfHist.shift(); }
+  adapt(t, warm);
+  if (fastMode === "akış?" && t - fastStreamAt > 2500) { fastErr = "akış gelmedi"; fastDetachStream(); }
+  if (fastMode === "akış" && t - lastFastMsgAt > 2000) { fastErr = "akış durdu"; fastDetachStream(); }
+  if (fastMode === "akış" && ++checkTick % 3 === 0) fastCheck();
+  updateHud();
+  if (!$("sheet").hidden) renderDiag();
+  maybeAskPerf(t);
+  if (sessionStart) { const sec = Math.floor((Date.now() - sessionStart) / 1000); $("hTime").textContent = String(Math.floor(sec / 60)).padStart(2, "0") + ":" + String(sec % 60).padStart(2, "0"); }
+}
+// Kare kaçırılıyorsa (ekran kameraya yetişemiyorsa) bir seviye hafifle; uzun süre rahatsa geri al.
+// 0: tam görünüm · 1: tek katman iz, iskelette eklem yok, modeller biraz seyrek · 2: çizim 640 piksel, hızlı takip iki karede bir
+// 3: kamera çözünürlüğü düşürülür, modeller en seyrek
+function adapt(t, warm) {
+  if (!warm || DBG.has("level")) return;
+  const drop = dropPct / 100;
+  if (drop > 0.12 && t - levelAt > 2000 && level < 3) {
+    if (t - lastDownAt < 10000) downBlockUntil = t + 30000;   // az önce geri almıştık ve yine zorlandı: bir süre geri alma
+    setLevel(level + 1, t); calm = 0;
+  } else if (drop < 0.04 && mainMs < 8) {
+    calm++;
+    if (calm >= 6 && level > 0 && t - levelAt > 4000 && t > downBlockUntil) { setLevel(level - 1, t); lastDownAt = t; calm = 0; }
+  } else calm = 0;
+}
+function setLevel(n, t) {
+  const old = level; level = n; levelAt = t;
+  levelLog.push(n); if (levelLog.length > 20) levelLog.shift();
+  if ((old >= 2) !== (n >= 2)) applyCanvasSize();
+  if (n >= 3 && stream && !camDown) downshiftCamera();
+}
+async function downshiftCamera() {
+  camDown = true;
+  try {
+    const tr = stream.getVideoTracks()[0], st = tr.getSettings(), sw = st.width || vw, sh = st.height || vh;
+    if (Math.max(sw, sh) <= 700) return;
+    const k = (Math.max(sw, sh) > 1000 ? 960 : 640) / Math.max(sw, sh);
+    await tr.applyConstraints({ width: { ideal: Math.round(sw * k) }, height: { ideal: Math.round(sh * k) }, frameRate: { ideal: 30 } });
+    const s2 = tr.getSettings(); camRes = (s2.width || "?") + "×" + (s2.height || "?");
+    if (fastMode === "akış" || fastMode === "akış?") { fastDetachStream(); fastAttachStream(); }   // kopya iz de yeni boyuta geçsin
+  } catch (e) {}
+}
+function modeText() { return detMode === "worker" ? "arka plan" + wInfo : (detMode === "local" ? "yerel" : (modelsDone ? "model yok" : "yükleniyor")); }
+function updateHud() {
+  const el = $("hFps"), low = !!stream && camReal > 0 && camReal < 24 && dropPct < 10;
+  const parts = [(stream ? "Kamera " : "Video ") + camReal, "işlenen " + fps + " kare/sn", modeText()];
+  if (fastW) parts.push("hızlı takip: " + (fastMode === "akış" ? "akış" : "kare"));
+  if (level) parts.push("seviye " + level);
+  if (low) parts.push("Işık az, kamera yavaşladı");
+  el.textContent = parts.join(" · ");
+  const good = (stream ? fps >= 27 : dropPct <= 8) || low, warn = stream ? fps >= 20 : dropPct <= 25;
+  el.style.color = good ? "var(--good)" : (warn ? "#FFC27A" : "var(--bad)");
+  if (low && !lowLightShown && performance.now() - srcStartAt > 4000) { lowLightShown = true; banner(`Kamera bu ışıkta saniyede ${camReal} kare veriyor. Daha aydınlık bir yerde dene ya da ışıkları aç.`, 5000); }
+}
+
+// ---------- Teşhis ve isteğe bağlı performans raporu ----------
+function uaShort() {
+  const u = navigator.userAgent;
+  const os = /iPhone|iPad|iPod/.test(u) ? "iOS " + (((u.match(/OS (\d+)[_.](\d+)/) || []).slice(1, 3)).join(".")) : /Android/.test(u) ? "Android " + ((u.match(/Android ([\d.]+)/) || [])[1] || "") : /Mac/.test(u) ? "Mac" : /Windows/.test(u) ? "Windows" : /Linux/.test(u) ? "Linux" : "?";
+  const br = /CriOS/.test(u) ? "Chrome" : /FxiOS/.test(u) ? "Firefox" : /EdgiOS|EdgA|Edg\//.test(u) ? "Edge" : /SamsungBrowser/.test(u) ? "Samsung" : /Instagram|FBAN|FBAV|WhatsApp|Snapchat|TikTok/.test(u) ? "uygulama içi" : /Chrome\//.test(u) ? "Chrome " + ((u.match(/Chrome\/(\d+)/) || [])[1] || "") : /Safari/.test(u) ? "Safari " + ((u.match(/Version\/(\d+(\.\d+)?)/) || [])[1] || "") : "?";
+  let sa = false; try { sa = matchMedia("(display-mode: standalone)").matches || !!navigator.standalone; } catch (e) {}
+  return os + ", " + br + (sa ? ", ana ekran" : "");
+}
+function perfAvg() {
+  const n = perfHist.length || 1, s = { fps: 0, cam: 0, drop: 0, main: 0 };
+  for (const p of perfHist) { s.fps += p.fps; s.cam += p.cam; s.drop += p.drop; s.main += p.main; }
+  return { fps: Math.round(s.fps / n), cam: Math.round(s.cam / n), drop: Math.round(s.drop / n), main: Math.round(s.main / n * 10) / 10, n: perfHist.length };
+}
+function diagLines() {
+  const lines = [
+    "Sürüm: " + VERSION,
+    "Telefon: " + uaShort(),
+    "Kamera: " + (stream ? `${camRes} @ ${camFps || "?"} → ${camReal} fps` : (vw ? `video ${vw}×${vh} → ${camReal} fps` : "–")),
+    "İşlenen: " + `${fps} fps · −${dropPct}% · ${Math.round(mainMs)} ms`,
+    "Modeller: " + `${modeText()} · ${msPose}/${msBall} ms · ${detRate}/s`,
+    "Hızlı takip: " + (fastW ? `${fastMode} · ${fastRate} fps · ${Math.round(fastMs)} ms` : "yok"),
+    "Seviye: " + level + (levelLog.length ? " (" + levelLog.join("→") + ")" : "")
+  ];
+  if (workerErr || fastErr) lines.push("Sorun: " + [workerErr, fastErr].filter(Boolean).join(" | "));
+  return lines;
+}
+function renderDiag() { $("diag").replaceChildren(...diagLines().map((t) => { const d = document.createElement("div"); d.textContent = t; return d; })); }
+function perfReport() {
+  const a = perfAvg();
+  return {
+    v: VERSION, ua: navigator.userAgent.slice(0, 300), dev: uaShort(),
+    cores: navigator.hardwareConcurrency || null, mem: navigator.deviceMemory || null,
+    scr: [screen.width, screen.height, Math.round((window.devicePixelRatio || 1) * 100) / 100], lang: window.GA_LANG || "tr",
+    src: stream ? "kamera" : "video", cam: { res: camRes, set: camFps, real: a.cam, now: camReal, facing },
+    proc: { fps: a.fps, drop: a.drop, main: a.main, n: a.n, level, levels: levelLog.slice() },
+    ml: { mode: detMode, info: wInfo.trim(), err: workerErr.slice(0, 300), pose: msPose, ball: msBall, rate: detRate, full: fullModel },
+    fast: { mode: fastMode, err: fastErr.slice(0, 120), rate: fastRate, ms: Math.round(fastMs * 10) / 10 },
+    shots: shots.length, secs: Math.round((performance.now() - srcStartAt) / 1000)
+  };
+}
+async function sendPerf() {
+  try {
+    const r = await fetch(SB_URL + "/rest/v1/perf_reports", { method: "POST", headers: { apikey: SB_KEY, "Content-Type": "application/json", Prefer: "return=minimal" }, body: JSON.stringify({ app: "takip", report: perfReport() }) });
+    if (!r.ok) throw new Error(String(r.status));
+    banner("Rapor gönderildi, teşekkürler!", 2500); return true;
+  } catch (e) { banner("Gönderilemedi; internet bağlantını kontrol et.", 3000); return false; }
+}
+let perfAsked = false;
+function maybeAskPerf(t) {
+  if (perfAsked || !stream || t - srcStartAt < 25000 || perfHist.length < 8) return;
+  const a = perfAvg();
+  if (!(a.fps < 25 || detMode !== "worker" || a.cam < 24)) return;
+  perfAsked = true;
+  try { const today = new Date().toISOString().slice(0, 10); if (localStorage.getItem("greenai.perfAsk") === today) return; localStorage.setItem("greenai.perfAsk", today); } catch (e) {}
+  $("perfAsk").hidden = false;
+}
+function flashBtn(b, text) { const old = b.textContent; b.textContent = text; b.disabled = true; setTimeout(() => { b.textContent = old; b.disabled = false; }, 2500); }
+$("perfYes").onclick = async () => { $("perfYes").disabled = true; await sendPerf(); $("perfAsk").hidden = true; $("perfYes").disabled = false; };
+$("perfNo").onclick = () => { $("perfAsk").hidden = true; };
+$("btnDiagCopy").onclick = async () => {
+  try { await navigator.clipboard.writeText(diagLines().join("\n") + "\n" + JSON.stringify(perfReport())); flashBtn($("btnDiagCopy"), "Kopyalandı"); }
+  catch (e) { flashBtn($("btnDiagCopy"), "Kopyalanamadı"); }
+};
+$("btnDiagSend").onclick = async () => { $("btnDiagSend").disabled = true; const ok = await sendPerf(); flashBtn($("btnDiagSend"), ok ? "Gönderildi" : "Gönderilemedi"); };
+
 function draw(now) {
   ctx.setTransform(cs, 0, 0, cs, 0, 0);
   ctx.clearRect(0, 0, W(), H());
@@ -841,7 +1045,9 @@ function draw(now) {
     if (lastFrame && lastFrame.kn !== null && vis(lastLm[s.kn])) label(lastLm[s.kn], r0(lastFrame.kn) + "°");
   }
   const pr = trkPredict(now);
-  if (pr && !pr.held && pr.age < 200) trail.push({ t: now, x: pr.x, y: pr.y });
+  // İz yalnızca top hareket ederken uzar (yerde duran ya da elde tutulan top iz bırakmaz)
+  if (pr && !pr.held && pr.age < 200 && Math.hypot(pr.vx, pr.vy) > pr.r * 2) trail.push({ t: now, x: pr.x, y: pr.y });
+  if (TRACE) TRACE.push([now, pr ? Math.round(pr.age) : null, pr ? pr.held : null, pr ? Math.round(pr.x) : null, pr ? Math.round(pr.y) : null, trk.obs.length ? trk.obs[trk.obs.length - 1].held : null, trail.length, trail.length ? now - trail[0].t : null, !!shot]);
   drawBall(now, pr);
   if (rim) drawRim();
   if (markingRim) drawRimClicks();
@@ -858,6 +1064,8 @@ function updateArm(b, now) {
   const cx = (rim.l + rim.r) / 2;
   if (Math.abs(b.x - cx) > 2.5 * rim.w && b.y > rim.y) armed = true;
 }
+// Şut başlatmak için tek bir gözlem yetmez: son 0,4 sn'de en az iki gözlem (rastgele bir leke şut başlatmasın)
+function trackOk(now) { let n = 0; for (const o of trk.obs) if (now - o.t < 400 && ++n >= 2) return true; return false; }
 // UPDATEARM_END
 function startShot(now) {
   const from = release && now - release.t < 1800 ? release.t : now - 1000;
@@ -876,7 +1084,7 @@ function shotLogic(b, prev, now) {
     if (armed && b && !b.held && now > cooldownUntil && b.x > l - 1.5 * w && b.x < r + 1.5 * w && b.y < rimY - 0.25 * w) {
       // Gerçek atış: top aşağıdan yükselerek gelmiş olmalı (ya da elden çıkış görülmüş)
       const rose = (release && now - release.t < 1800) || ballHist.some(p => now - p.t < 1500 && p.y > b.y + 1.0 * w);
-      if (rose) startShot(now);
+      if (rose && trackOk(now)) startShot(now);
     }
     return;
   }
@@ -1009,6 +1217,7 @@ function drawSkeleton(lm) {
     ctx.strokeStyle = mine.has(a) && mine.has(c) ? "#FF8A3D" : "rgba(243,244,246,.75)";
     ctx.beginPath(); ctx.moveTo(lm[a].x * W(), lm[a].y * H()); ctx.lineTo(lm[c].x * W(), lm[c].y * H()); ctx.stroke();
   }
+  if (level) return;   // telefon zorlanıyorsa eklem noktaları çizilmez
   ctx.fillStyle = "#F3F4F6";
   for (const i of [11,12,13,14,15,16,23,24,25,26,27,28]) { if (!vis(lm[i])) continue; ctx.beginPath(); ctx.arc(lm[i].x * W(), lm[i].y * H(), Math.max(3, W() / 240), 0, Math.PI * 2); ctx.fill(); }
 }
@@ -1034,13 +1243,14 @@ function drawTrail(now) {
   if (pts.length < 2) return;
   const lw = Math.max(3, W() / 200), jump = W() * 0.2;
   ctx.lineCap = "round"; ctx.lineJoin = "round";
-  // Çizgi 6'şar parçalık gruplar halinde çizilir (her parça ayrı çizilse telefonda yavaşlar)
-  for (let pass = 0; pass < 2; pass++) {
+  // Çizgi 6'şar parçalık gruplar halinde çizilir (her parça ayrı çizilse telefonda yavaşlar).
+  // İki katman: geniş yarı saydam parıltı + parlak çekirdek. Telefon zorlanıyorsa yalnızca çekirdek.
+  for (let pass = level ? 1 : 0; pass < 2; pass++) {
     for (let i = 1; i < pts.length; i += 6) {
       const end = Math.min(pts.length - 1, i + 5), mid = pts[Math.min(end, i + 2)];
       const al = Math.max(0, 1 - (now - mid.t) / keep), grow = 0.35 + 0.65 * al;
       ctx.strokeStyle = pass ? `rgba(140,255,180,${(0.95 * al).toFixed(3)})` : `rgba(52,211,120,${(0.32 * al).toFixed(3)})`;
-      ctx.lineWidth = pass ? lw * grow : lw * 3.2 * grow;
+      ctx.lineWidth = pass ? lw * grow * (level ? 1.4 : 1) : lw * 3.2 * grow;
       ctx.beginPath(); ctx.moveTo(pts[i - 1].x, pts[i - 1].y);
       for (let j = i; j <= end; j++) { const q = pts[j - 1], p2 = pts[j]; if (Math.hypot(p2.x - q.x, p2.y - q.y) > jump) ctx.moveTo(p2.x, p2.y); else ctx.lineTo(p2.x, p2.y); }
       ctx.stroke();
@@ -1155,7 +1365,7 @@ function stats() {
 function reportText() {
   const st = stats();
   const lines = [
-    `Green AI şut takibi (sürüm 4): ${shots.length} atış, ${st.made} isabet` + (shots.length ? ` (%${Math.round(st.made / shots.length * 100)})` : "") + `, şut eli: ${hand === "left" ? "sol" : "sağ"}`,
+    `Green AI şut takibi (sürüm 6): ${shots.length} atış, ${st.made} isabet` + (shots.length ? ` (%${Math.round(st.made / shots.length * 100)})` : "") + `, şut eli: ${hand === "left" ? "sol" : "sağ"}`,
     `Takip doğruluğu: ${st.acc === null ? "–" : "%" + st.acc} (yanlış sayılan ${st.wrong}, hiç sayılmayan ${st.manual})`,
     `Ortalamalar: diz ${st.m.kneeMin.mean ?? "–"}°, dirsek set ${st.m.elbowSet.mean ?? "–"}°, bırakış dirseği ${st.m.elbowRel.mean ?? "–"}°, bırakış açısı ${st.m.releaseAngle.mean ?? "–"}° (±${st.m.releaseAngle.sd ?? "–"}), giriş açısı ${st.m.entryAngle.mean ?? "–"}°`
   ];
@@ -1183,6 +1393,7 @@ function render() {
 // ---------- Sade arayüz: ayarlar paneli, boş ekran, adımlar ----------
 function openSheet(open) {
   $("sheet").hidden = !open; $("sheetBg").hidden = !open;
+  if (open && vw) renderDiag();
   (open ? $("sheetClose") : $("btnSettings")).focus();
 }
 $("btnSettings").onclick = () => openSheet(true);
@@ -1200,9 +1411,14 @@ function setStep(n) {
 // Green AI profilinden şut elini al
 try { const app = JSON.parse(localStorage.getItem("basketballAi.v2") || "{}"); if (app.answers && (app.answers.hand === "left" || app.answers.hand === "right")) setHand(app.answers.hand); } catch (e) {}
 renderHist();
+initFast();
 init();
+if (TRACE) { window.__trace = TRACE; window.__trail = () => ({ trail: trail.map((p) => [Math.round(p.t), Math.round(p.x), Math.round(p.y)]), now: Math.round(performance.now()), shot: !!shot, hold: trailHoldUntil, level, cs, W: W() }); }
+if (DBG.has("expose")) window.__ga = () => ({ fps, camReal, dropPct, level, levelLog: levelLog.slice(), fastMode, fastErr, fastRate, fastMs, detMode, wInfo, workerErr, mainMs, detRate, msPose, msBall, shots: shots.map((s) => s.make), obs: trk.obs.length, rim });
 </script>
 <script>
+// Takip ekranındaki yeni yazıların çevirileri (dil dosyalarına eklenir)
+window.TAKIP_TX = {"en":{"Takip bu telefonda yavaş görünüyor.":"Tracking looks slow on this phone.","Düzeltebilmek için geliştiriciye anonim bir performans raporu gönderilsin mi?":"Send an anonymous performance report to the developer so it can be fixed?","İçinde ad, e-posta, görüntü ya da ses yok; yalnızca telefon türü ve hız ölçümleri var.":"It contains no name, email, video or audio; only the phone type and speed measurements.","Gönder":"Send","Şimdi değil":"Not now","Teşhis":"Diagnostics","Takip yavaşsa bu bilgileri gönder":"If tracking is slow, send this info","Kamera açılınca ölçümler burada görünür.":"Measurements appear here once the camera is on.","Raporu kopyala":"Copy report","Geliştiriciye gönder":"Send to developer","Kamera {0}":"Camera {0}","Video {0}":"Video {0}","işlenen {0} kare/sn":"processed {0} fps","arka plan GPU":"background GPU","arka plan CPU":"background CPU","arka plan GPU (eski yol)":"background GPU (legacy)","arka plan CPU (eski yol)":"background CPU (legacy)","yerel":"on page","model yok":"no model","yükleniyor":"loading","hızlı takip":"fast tracking","Hızlı takip":"Fast tracking","akış":"stream","kare":"frames","akış?":"stream?","seviye {0}":"level {0}","Işık az, kamera yavaşladı":"Low light, camera slowed down","Kamera bu ışıkta saniyede {0} kare veriyor. Daha aydınlık bir yerde dene ya da ışıkları aç.":"In this light the camera gives only {0} frames per second. Try a brighter place or turn on the lights.","Telefon döndü: çemberi yeniden işaretle.":"Phone rotated: mark the rim again.","Rapor gönderildi, teşekkürler!":"Report sent, thank you!","Gönderilemedi; internet bağlantını kontrol et.":"Couldn't send; check your internet connection.","Kopyalandı":"Copied","Kopyalanamadı":"Couldn't copy","Gönderildi":"Sent","Gönderilemedi":"Couldn't send","Sürüm":"Version","Telefon":"Phone","Kamera":"Camera","İşlenen":"Processed","Modeller":"Models","Seviye":"Level","Sorun":"Problem","yok":"none"},"de":{"Takip bu telefonda yavaş görünüyor.":"Das Tracking wirkt auf diesem Handy langsam.","Düzeltebilmek için geliştiriciye anonim bir performans raporu gönderilsin mi?":"Anonymen Leistungsbericht an den Entwickler senden, damit es behoben werden kann?","İçinde ad, e-posta, görüntü ya da ses yok; yalnızca telefon türü ve hız ölçümleri var.":"Er enthält keinen Namen, keine E-Mail, kein Bild und keinen Ton; nur den Handytyp und Geschwindigkeitswerte.","Gönder":"Senden","Şimdi değil":"Nicht jetzt","Teşhis":"Diagnose","Takip yavaşsa bu bilgileri gönder":"Wenn das Tracking langsam ist, sende diese Infos","Kamera açılınca ölçümler burada görünür.":"Die Messwerte erscheinen hier, sobald die Kamera an ist.","Raporu kopyala":"Bericht kopieren","Geliştiriciye gönder":"An den Entwickler senden","Kamera {0}":"Kamera {0}","Video {0}":"Video {0}","işlenen {0} kare/sn":"verarbeitet {0} fps","arka plan GPU":"Hintergrund GPU","arka plan CPU":"Hintergrund CPU","arka plan GPU (eski yol)":"Hintergrund GPU (alt)","arka plan CPU (eski yol)":"Hintergrund CPU (alt)","yerel":"auf der Seite","model yok":"kein Modell","yükleniyor":"lädt","hızlı takip":"schnelles Tracking","Hızlı takip":"Schnelles Tracking","akış":"Stream","kare":"Bilder","akış?":"Stream?","seviye {0}":"Stufe {0}","Işık az, kamera yavaşladı":"Wenig Licht, Kamera langsamer","Kamera bu ışıkta saniyede {0} kare veriyor. Daha aydınlık bir yerde dene ya da ışıkları aç.":"Bei diesem Licht liefert die Kamera nur {0} Bilder pro Sekunde. Versuch es an einem helleren Ort oder mach das Licht an.","Telefon döndü: çemberi yeniden işaretle.":"Handy gedreht: Markiere den Ring neu.","Rapor gönderildi, teşekkürler!":"Bericht gesendet, danke!","Gönderilemedi; internet bağlantını kontrol et.":"Senden fehlgeschlagen; prüfe deine Internetverbindung.","Kopyalandı":"Kopiert","Kopyalanamadı":"Kopieren fehlgeschlagen","Gönderildi":"Gesendet","Gönderilemedi":"Senden fehlgeschlagen","Sürüm":"Version","Telefon":"Handy","Kamera":"Kamera","İşlenen":"Verarbeitet","Modeller":"Modelle","Seviye":"Stufe","Sorun":"Problem","yok":"keins"},"fr":{"Takip bu telefonda yavaş görünüyor.":"Le suivi semble lent sur ce téléphone.","Düzeltebilmek için geliştiriciye anonim bir performans raporu gönderilsin mi?":"Envoyer un rapport de performance anonyme au développeur pour qu'il puisse corriger ?","İçinde ad, e-posta, görüntü ya da ses yok; yalnızca telefon türü ve hız ölçümleri var.":"Il ne contient ni nom, ni e-mail, ni image, ni son ; seulement le type de téléphone et des mesures de vitesse.","Gönder":"Envoyer","Şimdi değil":"Pas maintenant","Teşhis":"Diagnostic","Takip yavaşsa bu bilgileri gönder":"Si le suivi est lent, envoie ces infos","Kamera açılınca ölçümler burada görünür.":"Les mesures s'affichent ici quand la caméra est allumée.","Raporu kopyala":"Copier le rapport","Geliştiriciye gönder":"Envoyer au développeur","Kamera {0}":"Caméra {0}","Video {0}":"Vidéo {0}","işlenen {0} kare/sn":"traité {0} img/s","arka plan GPU":"arrière-plan GPU","arka plan CPU":"arrière-plan CPU","arka plan GPU (eski yol)":"arrière-plan GPU (ancien mode)","arka plan CPU (eski yol)":"arrière-plan CPU (ancien mode)","yerel":"sur la page","model yok":"pas de modèle","yükleniyor":"chargement","hızlı takip":"suivi rapide","Hızlı takip":"Suivi rapide","akış":"flux","kare":"images","akış?":"flux ?","seviye {0}":"niveau {0}","Işık az, kamera yavaşladı":"Peu de lumière, la caméra ralentit","Kamera bu ışıkta saniyede {0} kare veriyor. Daha aydınlık bir yerde dene ya da ışıkları aç.":"Avec cette lumière, la caméra ne donne que {0} images par seconde. Essaie un endroit plus lumineux ou allume la lumière.","Telefon döndü: çemberi yeniden işaretle.":"Téléphone tourné : marque à nouveau le cercle.","Rapor gönderildi, teşekkürler!":"Rapport envoyé, merci !","Gönderilemedi; internet bağlantını kontrol et.":"Envoi impossible ; vérifie ta connexion Internet.","Kopyalandı":"Copié","Kopyalanamadı":"Copie impossible","Gönderildi":"Envoyé","Gönderilemedi":"Envoi impossible","Sürüm":"Version","Telefon":"Téléphone","Kamera":"Caméra","İşlenen":"Traité","Modeller":"Modèles","Seviye":"Niveau","Sorun":"Problème","yok":"aucun"},"ru":{"Takip bu telefonda yavaş görünüyor.":"Отслеживание на этом телефоне работает медленно.","Düzeltebilmek için geliştiriciye anonim bir performans raporu gönderilsin mi?":"Отправить разработчику анонимный отчёт о производительности, чтобы это исправить?","İçinde ad, e-posta, görüntü ya da ses yok; yalnızca telefon türü ve hız ölçümleri var.":"В нём нет имени, почты, изображения или звука; только тип телефона и замеры скорости.","Gönder":"Отправить","Şimdi değil":"Не сейчас","Teşhis":"Диагностика","Takip yavaşsa bu bilgileri gönder":"Если отслеживание тормозит, отправь эти данные","Kamera açılınca ölçümler burada görünür.":"Замеры появятся здесь, когда включится камера.","Raporu kopyala":"Скопировать отчёт","Geliştiriciye gönder":"Отправить разработчику","Kamera {0}":"Камера {0}","Video {0}":"Видео {0}","işlenen {0} kare/sn":"обработано {0} к/с","arka plan GPU":"фон GPU","arka plan CPU":"фон CPU","arka plan GPU (eski yol)":"фон GPU (старый способ)","arka plan CPU (eski yol)":"фон CPU (старый способ)","yerel":"на странице","model yok":"нет модели","yükleniyor":"загрузка","hızlı takip":"быстрое отслеживание","Hızlı takip":"Быстрое отслеживание","akış":"поток","kare":"кадры","akış?":"поток?","seviye {0}":"уровень {0}","Işık az, kamera yavaşladı":"Мало света, камера замедлилась","Kamera bu ışıkta saniyede {0} kare veriyor. Daha aydınlık bir yerde dene ya da ışıkları aç.":"При таком свете камера даёт только {0} кадров в секунду. Попробуй место посветлее или включи свет.","Telefon döndü: çemberi yeniden işaretle.":"Телефон повёрнут: отметь кольцо заново.","Rapor gönderildi, teşekkürler!":"Отчёт отправлен, спасибо!","Gönderilemedi; internet bağlantını kontrol et.":"Не удалось отправить; проверь подключение к интернету.","Kopyalandı":"Скопировано","Kopyalanamadı":"Не удалось скопировать","Gönderildi":"Отправлено","Gönderilemedi":"Не удалось отправить","Sürüm":"Версия","Telefon":"Телефон","Kamera":"Камера","İşlenen":"Обработано","Modeller":"Модели","Seviye":"Уровень","Sorun":"Проблема","yok":"нет"},"ar":{"Takip bu telefonda yavaş görünüyor.":"يبدو التتبّع بطيئًا على هذا الهاتف.","Düzeltebilmek için geliştiriciye anonim bir performans raporu gönderilsin mi?":"هل نرسل تقرير أداء مجهول الهوية إلى المطوّر لكي يُصلح المشكلة؟","İçinde ad, e-posta, görüntü ya da ses yok; yalnızca telefon türü ve hız ölçümleri var.":"لا يحتوي على اسم أو بريد إلكتروني أو صورة أو صوت؛ فقط نوع الهاتف وقياسات السرعة.","Gönder":"إرسال","Şimdi değil":"ليس الآن","Teşhis":"التشخيص","Takip yavaşsa bu bilgileri gönder":"إذا كان التتبّع بطيئًا فأرسل هذه المعلومات","Kamera açılınca ölçümler burada görünür.":"تظهر القياسات هنا عند تشغيل الكاميرا.","Raporu kopyala":"نسخ التقرير","Geliştiriciye gönder":"إرسال إلى المطوّر","Kamera {0}":"الكاميرا {0}","Video {0}":"الفيديو {0}","işlenen {0} kare/sn":"المعالَج {0} إطار/ث","arka plan GPU":"في الخلفية GPU","arka plan CPU":"في الخلفية CPU","arka plan GPU (eski yol)":"في الخلفية GPU (الطريقة القديمة)","arka plan CPU (eski yol)":"في الخلفية CPU (الطريقة القديمة)","yerel":"داخل الصفحة","model yok":"لا يوجد نموذج","yükleniyor":"جارٍ التحميل","hızlı takip":"التتبّع السريع","Hızlı takip":"التتبّع السريع","akış":"بث","kare":"إطارات","akış?":"بث؟","seviye {0}":"المستوى {0}","Işık az, kamera yavaşladı":"الإضاءة ضعيفة، تباطأت الكاميرا","Kamera bu ışıkta saniyede {0} kare veriyor. Daha aydınlık bir yerde dene ya da ışıkları aç.":"في هذه الإضاءة تعطي الكاميرا {0} إطارات فقط في الثانية. جرّب مكانًا أكثر إضاءة أو شغّل الأنوار.","Telefon döndü: çemberi yeniden işaretle.":"تمّ تدوير الهاتف: حدّد الحلقة من جديد.","Rapor gönderildi, teşekkürler!":"تمّ إرسال التقرير، شكرًا!","Gönderilemedi; internet bağlantını kontrol et.":"تعذّر الإرسال؛ تحقّق من اتصالك بالإنترنت.","Kopyalandı":"تمّ النسخ","Kopyalanamadı":"تعذّر النسخ","Gönderildi":"تمّ الإرسال","Gönderilemedi":"تعذّر الإرسال","Sürüm":"الإصدار","Telefon":"الهاتف","Kamera":"الكاميرا","İşlenen":"المعالَج","Modeller":"النماذج","Seviye":"المستوى","Sorun":"المشكلة","yok":"لا يوجد"},"fa":{"Takip bu telefonda yavaş görünüyor.":"ردیابی روی این گوشی کند به نظر می‌رسد.","Düzeltebilmek için geliştiriciye anonim bir performans raporu gönderilsin mi?":"یک گزارش عملکرد ناشناس برای سازنده فرستاده شود تا مشکل درست شود؟","İçinde ad, e-posta, görüntü ya da ses yok; yalnızca telefon türü ve hız ölçümleri var.":"در آن نام، ایمیل، تصویر یا صدا نیست؛ فقط نوع گوشی و اندازه‌گیری‌های سرعت.","Gönder":"ارسال","Şimdi değil":"الان نه","Teşhis":"عیب‌یابی","Takip yavaşsa bu bilgileri gönder":"اگر ردیابی کند است این اطلاعات را بفرست","Kamera açılınca ölçümler burada görünür.":"اندازه‌ها وقتی دوربین روشن شود اینجا نمایش داده می‌شوند.","Raporu kopyala":"کپی گزارش","Geliştiriciye gönder":"ارسال برای سازنده","Kamera {0}":"دوربین {0}","Video {0}":"ویدیو {0}","işlenen {0} kare/sn":"پردازش‌شده {0} فریم/ث","arka plan GPU":"پس‌زمینه GPU","arka plan CPU":"پس‌زمینه CPU","arka plan GPU (eski yol)":"پس‌زمینه GPU (روش قدیمی)","arka plan CPU (eski yol)":"پس‌زمینه CPU (روش قدیمی)","yerel":"داخل صفحه","model yok":"بدون مدل","yükleniyor":"در حال بارگیری","hızlı takip":"ردیابی سریع","Hızlı takip":"ردیابی سریع","akış":"جریان","kare":"فریم","akış?":"جریان؟","seviye {0}":"سطح {0}","Işık az, kamera yavaşladı":"نور کم است، دوربین کند شد","Kamera bu ışıkta saniyede {0} kare veriyor. Daha aydınlık bir yerde dene ya da ışıkları aç.":"در این نور دوربین فقط {0} فریم در ثانیه می‌دهد. جای روشن‌تری را امتحان کن یا چراغ‌ها را روشن کن.","Telefon döndü: çemberi yeniden işaretle.":"گوشی چرخید: حلقه را دوباره علامت بزن.","Rapor gönderildi, teşekkürler!":"گزارش فرستاده شد، ممنون!","Gönderilemedi; internet bağlantını kontrol et.":"ارسال نشد؛ اتصال اینترنت را بررسی کن.","Kopyalandı":"کپی شد","Kopyalanamadı":"کپی نشد","Gönderildi":"فرستاده شد","Gönderilemedi":"ارسال نشد","Sürüm":"نسخه","Telefon":"گوشی","Kamera":"دوربین","İşlenen":"پردازش‌شده","Modeller":"مدل‌ها","Seviye":"سطح","Sorun":"مشکل","yok":"ندارد"},"rw":{"Takip bu telefonda yavaş görünüyor.":"Gukurikirana birasa n'ibitinda kuri iyi telefoni.","Düzeltebilmek için geliştiriciye anonim bir performans raporu gönderilsin mi?":"Wohereza raporo itazwi nyirayo ku wakoze porogaramu kugira ngo abikosore?","İçinde ad, e-posta, görüntü ya da ses yok; yalnızca telefon türü ve hız ölçümleri var.":"Nta zina, imeyili, ishusho cyangwa ijwi birimo; harimo ubwoko bwa telefoni n'ibipimo by'umuvuduko gusa.","Gönder":"Ohereza","Şimdi değil":"Ubu oya","Teşhis":"Isuzuma","Takip yavaşsa bu bilgileri gönder":"Niba gukurikirana bitinda, ohereza aya makuru","Kamera açılınca ölçümler burada görünür.":"Ibipimo bigaragara hano kamera imaze gufunguka.","Raporu kopyala":"Kopora raporo","Geliştiriciye gönder":"Ohereza ku wakoze porogaramu","Kamera {0}":"Kamera {0}","Video {0}":"Videwo {0}","işlenen {0} kare/sn":"byatunganyijwe {0} ku isegonda","arka plan GPU":"inyuma GPU","arka plan CPU":"inyuma CPU","arka plan GPU (eski yol)":"inyuma GPU (uburyo bwa kera)","arka plan CPU (eski yol)":"inyuma CPU (uburyo bwa kera)","yerel":"kuri paji","model yok":"nta moderi","yükleniyor":"birimo gufungura","hızlı takip":"gukurikirana byihuse","Hızlı takip":"Gukurikirana byihuse","akış":"stream","kare":"amashusho","akış?":"stream?","seviye {0}":"urwego {0}","Işık az, kamera yavaşladı":"Urumuri ni ruke, kamera yagabanyije umuvuduko","Kamera bu ışıkta saniyede {0} kare veriyor. Daha aydınlık bir yerde dene ya da ışıkları aç.":"Muri uru rumuri kamera itanga amashusho {0} gusa ku isegonda. Gerageza ahantu hari urumuri rwinshi cyangwa ucane amatara.","Telefon döndü: çemberi yeniden işaretle.":"Telefoni yahindukiye: ongera werekane impeta.","Rapor gönderildi, teşekkürler!":"Raporo yoherejwe, murakoze!","Gönderilemedi; internet bağlantını kontrol et.":"Ntibyoherejwe; reba ko interineti ikora.","Kopyalandı":"Byakopowe","Kopyalanamadı":"Ntibyakopowe","Gönderildi":"Byoherejwe","Gönderilemedi":"Ntibyoherejwe","Sürüm":"Verisiyo","Telefon":"Telefoni","Kamera":"Kamera","İşlenen":"Byatunganyijwe","Modeller":"Moderi","Seviye":"Urwego","Sorun":"Ikibazo","yok":"nta na kimwe"}};
 // Dil: Green AI'da seçilen dil (Türkçe değilse çeviri dosyası yüklenir)
 (function () {
   var lang = "tr";
@@ -1212,7 +1428,11 @@ init();
   document.documentElement.lang = lang;
   if (lang === "ar" || lang === "fa") document.documentElement.dir = "rtl";
   function load(src, done) { var s = document.createElement("script"); s.src = src; s.onload = done; document.head.appendChild(s); }
-  function go() { if (window.GA_DOM) window.GA_DOM(lang); }
+  function go() {
+    var X = window.TAKIP_TX || {}, add = X[lang] || X.en || {}, D = window.GA_I18N && window.GA_I18N[lang];
+    if (D) for (var k in add) D[k] = add[k];
+    if (window.GA_DOM) window.GA_DOM(lang);
+  }
   if (lang === "en") load("lang-en.js?v=8", go);
   else load("lang-keys.js?v=8", function () { load("lang-" + lang + ".js?v=8", go); });
 })();
