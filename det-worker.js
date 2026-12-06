@@ -1,13 +1,24 @@
 // Green AI şut takibi: yapay zekâ modelleri bu ayrı iş parçacığında çalışır.
 // Böylece ana ekran (kamera görüntüsü, top izi, iskelet) model beklerken donmaz.
 // Ana sayfadan gelen her "job" bir kare (ImageBitmap) taşır; sonuçlar geri gönderilir.
-let V = null, fileset = null, pose = null, ball = null, gpu = false, how = "";
+let V = null, fileset = null, pose = null, ball = null, gpu = false, how = "", errs = [];
 
+// Her modele kendi çizim yüzeyini veriyoruz. Vermezsek kütüphane, iPhone'da Chrome ya da
+// Instagram/WhatsApp içinden açılınca "document" arar ve bu iş parçacığında çöker; uygulama
+// da yavaş moda düşer. Kendi yüzeyimizle bu tarayıcılarda da arka planda çalışır.
+function surface() { try { return typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(1, 1) : null; } catch (e) { return null; } }
 async function make(Task, opts) {
   let last = null;
-  for (const delegate of ["GPU", "CPU"]) {
-    try { const t = await Task.createFromOptions(fileset, { ...opts, baseOptions: { ...opts.baseOptions, delegate } }); if (delegate === "GPU") gpu = true; return t; }
-    catch (e) { last = e; }
+  for (const [delegate, own] of [["GPU", true], ["CPU", true], ["GPU", false], ["CPU", false]]) {
+    const cv = own ? surface() : null;
+    if (own && !cv) continue;
+    try {
+      const o = { ...opts, baseOptions: { ...opts.baseOptions, delegate } };
+      if (cv) o.canvas = cv;
+      const t = await Task.createFromOptions(fileset, o);
+      if (delegate === "GPU") gpu = true;
+      return t;
+    } catch (e) { last = e; errs.push(delegate + (own ? "" : " eski") + ": " + String((e && e.message) || e).slice(0, 80)); }
   }
   throw last;
 }
@@ -32,9 +43,9 @@ async function init(m) {
       try { ball = await make(V.ObjectDetector, { baseOptions: { modelAssetPath: url }, runningMode: "IMAGE", scoreThreshold: 0.2, maxResults: 4, categoryAllowlist: ["sports ball"] }); break; }
       catch (e) { ball = null; }
     }
-    self.postMessage({ type: "ready", ball: !!ball, gpu, how });
+    self.postMessage({ type: "ready", ball: !!ball, gpu, how, errs: errs.slice(-4) });
   } catch (e) {
-    self.postMessage({ type: "fail", err: String((e && e.message) || e) });
+    self.postMessage({ type: "fail", err: String((e && e.message) || e).slice(0, 160), errs: errs.slice(-4) });
   }
 }
 
