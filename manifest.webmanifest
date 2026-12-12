@@ -2,7 +2,7 @@
   "id": "./",
   "name": "Green AI",
   "short_name": "Green AI",
-  "description": "Kişisel basketbol antrenörün: antrenman planı, canlı şut takibi, istatistik, sıralama ve klanlar.",
+  "description": "Kişisel basketbol antrenörün: antrenman planı, canlı şut ve top sürme takibi, istatistik, sıralama ve klanlar.",
   "lang": "tr",
   "dir": "ltr",
   "start_url": "./index.html",
@@ -45,6 +45,17 @@
       "name": "Canlı şut takibi",
       "short_name": "Şut takibi",
       "url": "./takip.html",
+      "icons": [
+        {
+          "src": "icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "Top sürme takibi",
+      "short_name": "Top sürme",
+      "url": "./surme.html",
       "icons": [
         {
           "src": "icon-192.png",
