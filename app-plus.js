@@ -123,6 +123,35 @@ function gaPlus(self, s, out, c) {
     { label: L('Toplam antrenman', 'Total workouts'), value: String(s.totalWorkouts || 0), note: L('başından beri', 'since you started') }
   ];
 
+  // Top sürme takibi (surme.html): antrenman kartı, istatistik, rekorlar
+  var wk = s.wk || {}, db = s.dribBest || {}, pc = function (v) { return c.en ? v + '%' : '%' + v; };
+  if (out.a) {
+    out.a.dribTitle = L('Top sürme takibi', 'Dribble tracking');
+    out.a.questNote = L('Kamerayla yapılan görevler şut ve top sürme takibinden kendiliğinden işlenir. Süre dolunca görevler yenilenir; tamamlayıp almayı unuttuğun ödül seviye puanına eklenir.', 'Camera missions update by themselves from shot and dribble tracking. Missions refresh when the timer runs out; a finished reward you forgot to claim is added to your level points.');
+  }
+  out.dribSub = wk.drib
+    ? L('Bu hafta ' + wk.drib + ' dripling. Sağ ve sol el, crossover ve yükseklik ölçülür.', 'This week ' + wk.drib + ' dribbles. Left and right hand, crossovers and height are measured.')
+    : L('Kamerayla driplinglerini say: sağ ve sol el, crossover, yükseklik ve tempo. Günde 300 dripling, günün antrenmanı sayılır.', 'Count your dribbles on camera: left and right hand, crossovers, height and tempo. 300 dribbles in a day count as your workout.');
+  if ((s.dribTotal || 0) > 0) { out.statsEmpty = false; }
+  // Alt menü: uzun etiketler (dile göre) biraz küçülür, iki kelimelik uzun etiket iki satıra iner; kesilmez
+  if (out.tabs) {
+    out.tabs.forEach(function (tb) {
+      var lab = window.__tx ? window.__tx(tb.label) : tb.label, n = (lab || '').length;
+      tb.fs = n >= 9 ? '10px' : '11px';
+      tb.ws = n > 9 && /\s/.test(lab) ? 'normal' : 'nowrap';
+    });
+  }
+  // kamerayla doğrulanan antrenman şut ya da top sürme takibinden gelebilir
+  if (s.doneToday && s.verifiedToday) { out.todayButton = L('Bugün tamamlandı · kamerayla', 'Done for today · tracked'); }
+  if (out.stats && out.stats.length) {
+    out.stats.splice(6, 0,
+      { label: L('Dripling', 'Dribbles'), value: String(wk.drib || 0), note: s.dribTotal ? L('bu hafta · toplam ' + s.dribTotal, 'this week · ' + s.dribTotal + ' total') : L('top sürme takibiyle dolar', 'fills in with dribble tracking') },
+      { label: L('Zayıf el', 'Weak hand'), value: wk.dribLR ? pc(Math.round((wk.dribWeak || 0) / wk.dribLR * 100)) : '–', note: L('bu haftaki driplinglerin', 'of your dribbles this week') });
+  }
+  out.records.push(
+    { label: L('30 sn dripling', '30 s dribbles'), value: db.t30 ? String(db.t30) : '–', note: db.t30 ? L('en iyi', 'best') : L('test yapılmadı', 'no test yet') },
+    { label: L('30 sn crossover', '30 s crossovers'), value: db.x30 ? String(db.x30) : '–', note: db.x30 ? L('orta 45–55, ileri 65+', 'intermediate 45–55, advanced 65+') : L('test yapılmadı', 'no test yet') });
+
   // Gizlilik ve hesap silme (Profil sekmesi)
   var online = s.sbOk === true;
   out.dl = {
@@ -195,7 +224,34 @@ var GA_ROWS_P = [
   ["You have no account on the server; your data is only on this device. To delete it all, use \"Reset everything and start over\" above.", "Du hast kein Konto auf dem Server; deine Daten sind nur auf diesem Gerät. Um alles zu löschen, nutze oben „Alles zurücksetzen und neu anfangen“.", "Tu n'as pas de compte sur le serveur ; tes données sont seulement sur cet appareil. Pour tout supprimer, utilise « Tout réinitialiser et recommencer » plus haut.", "У тебя нет аккаунта на сервере; данные хранятся только на этом устройстве. Чтобы удалить всё, нажми выше «Сбросить всё и начать заново».", "ليس لديك حساب على الخادم؛ بياناتك موجودة على هذا الجهاز فقط. لحذفها كلها، استخدم «أعد ضبط كل شيء وابدأ من جديد» في الأعلى.", "در سرور حسابی نداری؛ داده‌هایت فقط روی این دستگاه است. برای پاک کردن همه، از «همه‌چیز را پاک کن و از نو شروع کن» در بالا استفاده کن.", "Nta konti ufite kuri seriveri; amakuru yawe ari kuri iki gikoresho gusa. Kugira ngo uyasibe yose, koresha \"Siba byose utangire bushya\" hejuru."],
   ["Could not delete the account. Check your internet and try again.", "Konto konnte nicht gelöscht werden. Prüfe dein Internet und versuch es erneut.", "Impossible de supprimer le compte. Vérifie ta connexion et réessaie.", "Не удалось удалить аккаунт. Проверь интернет и попробуй снова.", "تعذّر حذف الحساب. تحقّق من الإنترنت وحاول مجددًا.", "حساب حذف نشد. اینترنتت را بررسی کن و دوباره امتحان کن.", "Ntitwabashije gusiba konti. Reba interineti wongere ugerageze."],
   ["Your account and all your data were deleted.", "Dein Konto und alle deine Daten wurden gelöscht.", "Ton compte et toutes tes données ont été supprimés.", "Твой аккаунт и все данные удалены.", "تم حذف حسابك وكل بياناتك.", "حساب و همهٔ داده‌هایت حذف شد.", "Konti yawe n'amakuru yawe yose byasibwe."],
-  ["Privacy page", "Datenschutz", "Confidentialité", "Конфиденциальность", "صفحة الخصوصية", "صفحهٔ حریم خصوصی", "Paji y'ibanga"]
+  ["Privacy page", "Datenschutz", "Confidentialité", "Конфиденциальность", "صفحة الخصوصية", "صفحهٔ حریم خصوصی", "Paji y'ibanga"],
+  ["Dribble tracking", "Dribbel-Tracking", "Suivi du dribble", "Отслеживание дриблинга", "تتبّع المراوغة", "ردیابی دریبل", "Gukurikirana gutembereza umupira"],
+  ["Camera missions update by themselves from shot and dribble tracking. Missions refresh when the timer runs out; a finished reward you forgot to claim is added to your level points.", "Kamera-Missionen aktualisieren sich selbst über das Wurf- und Dribbel-Tracking. Wenn die Zeit abläuft, werden die Missionen erneuert; eine erledigte, aber nicht abgeholte Belohnung wird deinen Levelpunkten gutgeschrieben.", "Les missions caméra se mettent à jour toutes seules grâce au suivi des tirs et du dribble. Quand le temps est écoulé, les missions sont renouvelées ; une récompense terminée mais non réclamée est ajoutée à tes points de niveau.", "Задания с камерой обновляются сами по отслеживанию бросков и дриблинга. Когда время выходит, задания обновляются; выполненная, но не полученная награда добавляется к очкам уровня.", "تتحدّث مهام الكاميرا تلقائيًا من تتبّع الرميات والمراوغة. عند انتهاء الوقت تتجدّد المهام، وتُضاف المكافأة المكتملة التي نسيت استلامها إلى نقاط مستواك.", "مأموریت‌های دوربین خودشان از ردیابی شوت و دریبل به‌روز می‌شوند. وقتی زمان تمام شود مأموریت‌ها عوض می‌شوند؛ جایزهٔ کامل‌شده‌ای که نگرفته باشی به امتیاز سطحت اضافه می‌شود.", "Inshingano za kamera zivugururwa ubwazo binyuze mu gukurikirana gutera no gutembereza umupira. Igihe kirangiye inshingano zirahinduka; igihembo warangije ukibagirwa kugifata cyongerwa ku manota y'urwego rwawe."],
+  ["This week {0} dribbles. Left and right hand, crossovers and height are measured.", "Diese Woche {0} Dribblings. Linke und rechte Hand, Crossover und Höhe werden gemessen.", "Cette semaine {0} dribbles. Main gauche et droite, crossovers et hauteur sont mesurés.", "На этой неделе ударов: {0}. Измеряются левая и правая рука, кроссоверы и высота.", "هذا الأسبوع {0} مراوغة. تُقاس اليد اليسرى واليمنى والمراوغة العرضية والارتفاع.", "این هفته {0} دریبل. دست چپ و راست، کراس‌اوور و ارتفاع اندازه گرفته می‌شود.", "Iki cyumweru inshuro {0}. Ukuboko kw'ibumoso n'ukw'iburyo, crossover n'uburebure birapimwa."],
+  ["Count your dribbles on camera: left and right hand, crossovers, height and tempo. {0} dribbles in a day count as your workout.", "Zähl deine Dribblings mit der Kamera: linke und rechte Hand, Crossover, Höhe und Tempo. {0} Dribblings an einem Tag zählen als dein Training.", "Compte tes dribbles avec la caméra : main gauche et droite, crossovers, hauteur et tempo. {0} dribbles dans la journée comptent comme ton entraînement.", "Считай дриблинг камерой: левая и правая рука, кроссоверы, высота и темп. {0} ударов за день засчитываются как тренировка.", "عُدّ مراوغاتك بالكاميرا: اليد اليسرى واليمنى، المراوغة العرضية، الارتفاع والإيقاع. تُحسب {0} مراوغة في اليوم تمرينك.", "دریبل‌هایت را با دوربین بشمار: دست چپ و راست، کراس‌اوور، ارتفاع و سرعت. {0} دریبل در روز، تمرین آن روز حساب می‌شود.", "Bara inshuro utembereza umupira ukoresheje kamera: ukuboko kw'ibumoso n'ukw'iburyo, crossover, uburebure n'umuvuduko. Inshuro {0} ku munsi zibarwa nk'imyitozo yawe."],
+  ["Dribbles", "Dribblings", "Dribbles", "Дриблинг", "المراوغات", "دریبل‌ها", "Gutembereza"],
+  ["fills in with dribble tracking", "füllt sich mit dem Dribbel-Tracking", "se remplit avec le suivi du dribble", "заполняется отслеживанием дриблинга", "يمتلئ مع تتبّع المراوغة", "با ردیابی دریبل پر می‌شود", "byuzuzwa no gukurikirana gutembereza"],
+  ["Weak hand", "Schwache Hand", "Main faible", "Слабая рука", "اليد الضعيفة", "دست ضعیف", "Ukuboko kudakomeye"],
+  ["of your dribbles this week", "deiner Dribblings diese Woche", "de tes dribbles cette semaine", "твоего дриблинга на этой неделе", "من مراوغاتك هذا الأسبوع", "از دریبل‌های این هفته", "by'inshuro zawe z'iki cyumweru"],
+  ["{0} s dribbles", "{0} s Dribblings", "{0} s de dribbles", "Дриблинг за {0} с", "مراوغات {0} ث", "دریبل {0} ثانیه", "Gutembereza amasegonda {0}"],
+  ["{0} s crossovers", "{0} s Crossover", "{0} s de crossovers", "Кроссоверы за {0} с", "مراوغات عرضية {0} ث", "کراس‌اوور {0} ثانیه", "Crossover amasegonda {0}"],
+  ["best", "Bestwert", "meilleur", "лучший", "الأفضل", "بهترین", "byiza kurusha"],
+  ["intermediate {0}–{1}, advanced {2}+", "mittel {0}–{1}, fortgeschritten {2}+", "intermédiaire {0}–{1}, avancé {2}+", "средний {0}–{1}, продвинутый {2}+", "متوسط {0}–{1}، متقدم {2}+", "متوسط {0}–{1}، پیشرفته {2}+", "hagati {0}–{1}, hejuru {2}+"],
+  ["Do {0} dribbles on camera", "Mach {0} Dribblings vor der Kamera", "Fais {0} dribbles devant la caméra", "Сделай {0} ударов мяча на камеру", "نفّذ {0} مراوغة أمام الكاميرا", "{0} دریبل جلوی دوربین بزن", "Tembereza umupira inshuro {0} imbere ya kamera"],
+  ["Do {0} crossovers on camera", "Mach {0} Crossover vor der Kamera", "Fais {0} crossovers devant la caméra", "Сделай {0} кроссоверов на камеру", "نفّذ {0} مراوغة عرضية أمام الكاميرا", "{0} کراس‌اوور جلوی دوربین بزن", "Kora crossover {0} imbere ya kamera"],
+  ["Do {0} weak-hand dribbles on camera", "Mach {0} Dribblings mit der schwachen Hand vor der Kamera", "Fais {0} dribbles de la main faible devant la caméra", "Сделай {0} ударов слабой рукой на камеру", "نفّذ {0} مراوغة باليد الضعيفة أمام الكاميرا", "{0} دریبل با دست ضعیف جلوی دوربین بزن", "Tembereza umupira inshuro {0} n'ukuboko kudakomeye imbere ya kamera"],
+  ["Score {0} in the {1}-second crossover test", "Schaff {0} im {1}-Sekunden-Crossover-Test", "Fais {0} au test de crossover de {1} secondes", "Набери {0} в тесте кроссовера за {1} секунд", "سجّل {0} في اختبار المراوغة العرضية لمدة {1} ثانية", "در آزمون کراس‌اوور {1} ثانیه‌ای به {0} برس", "Gera kuri {0} mu isuzuma rya crossover ry'amasegonda {1}"],
+  ["refreshes in {0} days", "erneuert in {0} Tagen", "renouvelé dans {0} jours", "обновится через {0} дн.", "يتجدد بعد {0} يوم", "تا {0} روز دیگر نو می‌شود", "bizavugururwa mu minsi {0}"],
+  ["refreshes in {0} days {1} hours", "erneuert in {0} T. {1} Std.", "renouvelé dans {0} j {1} h", "обновится через {0} д {1} ч", "يتجدد بعد {0} يوم و{1} ساعة", "تا {0} روز و {1} ساعت دیگر نو می‌شود", "bizavugururwa mu minsi {0} n'amasaha {1}"],
+  ["refreshes in {0} hours {1} minutes", "erneuert in {0} Std. {1} Min.", "renouvelé dans {0} h {1} min", "обновится через {0} ч {1} мин", "يتجدد بعد {0} ساعة و{1} دقيقة", "تا {0} ساعت و {1} دقیقه دیگر نو می‌شود", "bizavugururwa mu masaha {0} n'iminota {1}"],
+  ["refreshes in {0} hours", "erneuert in {0} Std.", "renouvelé dans {0} h", "обновится через {0} ч", "يتجدد بعد {0} ساعة", "تا {0} ساعت دیگر نو می‌شود", "bizavugururwa mu masaha {0}"],
+  ["refreshes in {0} minutes", "erneuert in {0} Min.", "renouvelé dans {0} min", "обновится через {0} мин", "يتجدد بعد {0} دقيقة", "تا {0} دقیقه دیگر نو می‌شود", "bizavugururwa mu minota {0}"],
+  ["{0} ready to claim", "{0} bereit zum Abholen", "{0} à réclamer", "можно забрать: {0}", "{0} جاهزة للاستلام", "{0} آماده دریافت", "{0} biteguye gufatwa"],
+  ["Training", null, "Séances", "Занятия", null, null, null],
+  ["Profile", null, null, null, null, null, "Konti"],
+  ["Daily", null, "Jour", "День", null, null, null],
+  ["Weekly", null, "Semaine", "Неделя", null, null, null],
+  ["Monthly", null, "Mois", "Месяц", null, null, null]
 ];
 function plusI18n(lang) {
   var i = GA_LP.indexOf(lang), D = window.GA_I18N && window.GA_I18N[lang];
