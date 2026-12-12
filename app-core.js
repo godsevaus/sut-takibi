@@ -140,7 +140,7 @@ function __render() {
 
 
 var STORE_KEY = 'basketballAi.v2';
-var KEEP = ['authed', 'email', 'answers', 'height', 'weight', 'lang', 'onboarded', 'planMode', 'day', 'doneToday', 'challenge', 'added', 'ft', 'streak', 'lastDone', 'week', 'wk', 'totalWorkouts', 'totalChallenges', 'totalPoints', 'reminder', 'partner', 'sessionsSeen', 'shotAtt', 'shotMade', 'verifiedToday', 'q', 'totalQuests', 'totalQM', 'serverNick', 'covered', 'restUsed', 'restDays', 'hist', 'ftHist', 'remHour', 'clanSeen', 'undo', 'woStart', 'woAcc', 'woDay', 'bestStreak'];
+var KEEP = ['authed', 'email', 'answers', 'height', 'weight', 'lang', 'onboarded', 'planMode', 'day', 'doneToday', 'challenge', 'added', 'ft', 'streak', 'lastDone', 'week', 'wk', 'totalWorkouts', 'totalChallenges', 'totalPoints', 'reminder', 'partner', 'sessionsSeen', 'shotAtt', 'shotMade', 'verifiedToday', 'q', 'totalQuests', 'totalQM', 'serverNick', 'covered', 'restUsed', 'restDays', 'hist', 'ftHist', 'remHour', 'clanSeen', 'undo', 'woStart', 'woAcc', 'woDay', 'bestStreak', 'dribSeen', 'dribTotal', 'dribDays', 'dribBest'];
 
 function dayStr(d) {
   var m = d.getMonth() + 1, dd = d.getDate();
@@ -380,6 +380,9 @@ var QUESTS = [
   QD('d_run3', 'd', 'cam', 'run', 3, 'Kamerayla üst üste 3 isabet', 'Make 3 in a row on camera', { cam: 1 }),
   QD('d_run5', 'd', 'cam', 'run', 5, 'Kamerayla üst üste 5 isabet', 'Make 5 in a row on camera', { cam: 1 }),
   QD('d_rel', 'd', 'cam', 'rel', 1, 'Bırakış açısı ortalaması 44–55° olan bir takipli antrenman', 'A tracked session with an average release angle of 44–55°', { cam: 1 }),
+  // ---- Günlük: kamera (top sürme takibi sayar) ----
+  QD('d_drib300', 'd', 'cam', 'drib', 300, 'Kamerayla 300 dripling yap', 'Do 300 dribbles on camera', { cam: 1, tag: 'handle' }),
+  QD('d_xover30', 'd', 'cam', 'xover', 30, 'Kamerayla 30 crossover yap', 'Do 30 crossovers on camera', { cam: 1, tag: 'handle' }),
   // ---- Günlük: beceri (kendi beyanın) ----
   QM('d_m_form', 'd', 'shoot', '50 form şutu: pota dibinden, tek elle', '50 form shots: close range, one hand'),
   QM('d_m_ft25', 'd', 'shoot', '25 serbest atış', '25 free throws'),
@@ -414,6 +417,8 @@ var QUESTS = [
   QD('w_pct50', 'w', 'cam', 'pct', 50, 'Takipli bir antrenmanda %50 isabet (en az 20 şut)', 'Shoot 50% in a tracked session (20+ shots)', { cam: 1 }),
   QD('w_run7', 'w', 'cam', 'run', 7, 'Kamerayla üst üste 7 isabet', 'Make 7 in a row on camera', { cam: 1 }),
   QD('w_rel2', 'w', 'cam', 'rel', 2, 'Bırakış açısı ortalaması 44–55° olan 2 takipli antrenman', '2 tracked sessions with an average release angle of 44–55°', { cam: 1 }),
+  QD('w_drib1500', 'w', 'cam', 'drib', 1500, 'Kamerayla 1500 dripling yap', 'Do 1500 dribbles on camera', { cam: 1, tag: 'handle' }),
+  QD('w_weak500', 'w', 'cam', 'weakd', 500, 'Kamerayla zayıf elinle 500 dripling yap', 'Do 500 weak-hand dribbles on camera', { cam: 1, tag: 'handle' }),
   QD('w_stk3', 'w', 'habit', 'stk', 3, 'Serini 3 güne çıkar', 'Reach a 3-day streak'),
   QD('w_qd10', 'w', 'habit', 'qd', 10, '10 günlük görev tamamla', 'Complete 10 daily missions'),
   QD('w_ch4', 'w', 'habit', 'ch', 4, '4 meydan okuma tamamla', 'Complete 4 daily challenges'),
@@ -443,6 +448,8 @@ var QUESTS = [
   QD('m_ses50', 'm', 'cam', 'ses50', 3, 'En az 50 şutluk 3 takipli antrenman', '3 tracked sessions of 50+ shots', { cam: 1 }),
   QD('m_pct55', 'm', 'cam', 'pct', 55, 'Takipli bir antrenmanda %55 isabet (en az 20 şut)', 'Shoot 55% in a tracked session (20+ shots)', { cam: 1 }),
   QD('m_run10', 'm', 'cam', 'run', 10, 'Kamerayla üst üste 10 isabet', 'Make 10 in a row on camera', { cam: 1 }),
+  QD('m_drib6000', 'm', 'cam', 'drib', 6000, 'Kamerayla 6000 dripling yap', 'Do 6000 dribbles on camera', { cam: 1, tag: 'handle' }),
+  QD('m_x30', 'm', 'cam', 'x30', 45, '30 saniyelik crossover testinde 45 yap', 'Score 45 in the 30-second crossover test', { cam: 1, tag: 'handle' }),
   QD('m_stk7', 'm', 'streak', 'stk', 7, '7 günlük seri yap', 'Reach a 7-day streak'),
   QD('m_stk14', 'm', 'streak', 'stk', 14, '14 günlük seri yap', 'Reach a 14-day streak'),
   QD('m_qd40', 'm', 'meta', 'qd', 40, '40 günlük görev tamamla', 'Complete 40 daily missions'),
@@ -608,7 +615,7 @@ function qSub(d, v, en) {
   var vv = Math.min(v, d.n);
   if (d.n === 1) { return (v >= 1 ? (en ? 'Done' : 'Tamam') : (en ? 'Not yet' : 'Henüz yapılmadı')) + cam; }
   if (d.k === 'pct') { return (en ? 'Best: ' : 'En iyi: ') + qPct(v, en) + ' / ' + qPct(d.n, en) + cam; }
-  if (d.k === 'run' || d.k === 'ftBest') { return (en ? 'Best: ' : 'En iyi: ') + vv + ' / ' + d.n + cam; }
+  if (d.k === 'run' || d.k === 'ftBest' || d.k === 'x30') { return (en ? 'Best: ' : 'En iyi: ') + vv + ' / ' + d.n + cam; }
   var unit = { min: en ? ' min' : ' dk', days: en ? ' days' : ' gün', stk: en ? '-day streak' : ' günlük seri' }[d.k] || '';
   return vv + ' / ' + d.n + unit + cam;
 }
@@ -705,7 +712,60 @@ function applySessions(st) {
     });
     st.sessionsSeen = seen;
   } catch (err) {}
+  n += applyDribbles(st);
   streakCheck(st);
+  return n;
+}
+// Top sürme takibinde kaydedilen setler (surme.html, greenai.dribbles). Bir günde 300 dripling o günün antrenmanı sayılır
+// (kendi beyanı değil, kamera doğrular). Toplam, haftalık sayı, kamera görevleri ve rekorlar da buradan güncellenir.
+var DRIB_WORKOUT = 300;
+function applyDribbles(st) {
+  var n = 0;
+  try {
+    var sets = JSON.parse(window.localStorage.getItem('greenai.dribbles') || '[]');
+    var seen = st.dribSeen || 0;
+    var days = Object.assign({}, st.dribDays), best = Object.assign({}, st.dribBest);
+    sets.filter(function (x) { return x && x.date > seen && x.n > 0; }).sort(function (p, q) { return p.date - q.date; }).forEach(function (x) {
+      n++;
+      var d = new Date(x.date), sday = dayStr(d), secs = x.secs || 0;
+      var mon = new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7)), inWeek = dayStr(mon) === st.week;
+      st.dribTotal = (st.dribTotal || 0) + x.n;
+      if (inWeek) { st.wk = Object.assign({}, st.wk, { drib: (st.wk.drib || 0) + x.n, dribWeak: (st.wk.dribWeak || 0) + (x.weak || 0), dribLR: (st.wk.dribLR || 0) + (x.l || 0) + (x.r || 0) }); }
+      var dd = days[sday] || { n: 0, s: 0, ok: 0 };
+      dd = { n: dd.n + x.n, s: dd.s + secs, ok: dd.ok };
+      var credited = false;
+      if (!dd.ok && dd.n >= DRIB_WORKOUT) {
+        dd.ok = 1;
+        if (!st.lastDone || sday > st.lastDone) {
+          var ns = streakAdvance(st, sday), bonus = (ns % 7 === 0) ? 70 : 0, mins = Math.max(1, Math.round(dd.s / 60));
+          if (inWeek) {
+            var w = Object.assign({}, st.wk, { byDay: st.wk.byDay.slice() });
+            w.workouts += 1; w.minutes += mins; w.ptsW += 20; w.ptsS += 10 + bonus; w.byDay[(d.getDay() + 6) % 7] += mins;
+            st.wk = w;
+          }
+          if (sday === todayStr()) { st.doneToday = true; st.verifiedToday = true; }
+          st.totalWorkouts = (st.totalWorkouts || 0) + 1; st.totalPoints = (st.totalPoints || 0) + 30 + bonus;
+          qWorkout(st, mins, x.date, st.partner, ns, 30 + bonus);
+          credited = true;
+        }
+      }
+      days[sday] = dd;
+      if (secs) { histAdd(st, sday, Math.max(1, Math.round(secs / 60))); if (!credited) { qBump(st, 'min', Math.max(1, Math.round(secs / 60)), x.date); } }
+      qBump(st, 'drib', x.n, x.date); qBump(st, 'xover', x.x || 0, x.date); qBump(st, 'weakd', x.weak || 0, x.date);
+      if (x.mode === 'x30') { qBump(st, 'x30', x.x || 0, x.date, 'max'); }
+      qMark(st, 'days', sday, x.date);
+      if (!x.file) {
+        if (x.mode === 't30') { best.t30 = Math.max(best.t30 || 0, x.n); }
+        if (x.mode === 'x30') { best.x30 = Math.max(best.x30 || 0, x.x || 0); }
+        if (x.mode === 'w30') { best.w30 = Math.max(best.w30 || 0, x.weak || 0); }
+        if (x.best10) { best.free10 = Math.max(best.free10 || 0, x.best10); }
+      }
+      seen = Math.max(seen, x.date);
+    });
+    var cut = dayStr(new Date(Date.now() - 40 * 86400000));
+    Object.keys(days).forEach(function (k) { if (k < cut) { delete days[k]; } });
+    st.dribDays = days; st.dribBest = best; st.dribSeen = seen;
+  } catch (err) {}
   return n;
 }
 
