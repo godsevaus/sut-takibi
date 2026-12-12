@@ -1,4 +1,4 @@
-// Green AI hızlı top takibi (v1). Ayrı bir iş parçacığında, her kamera karesinde çalışır:
+// Green AI hızlı top takibi (v2: top sürme için hareket sınırı ayarlanabilir). Ayrı bir iş parçacığında, her kamera karesinde çalışır:
 //  1) Hareket: son üç kareyi karşılaştırır; hareket eden, top büyüklüğünde ve yuvarlağa yakın lekeyi bulur (havadaki top).
 //  2) Renk: topun olması beklenen yerin çevresinde turuncu pikselleri arar (eldeki ya da yavaş giden top).
 // Kareler ya doğrudan kameradan akar (Chrome, Safari 18) ya da ana sayfa her karede küçültülmüş bir kopya gönderir.
@@ -11,6 +11,11 @@ const ring = [null, null, null]; let ri = 0, have = 0, ringN = 0;
 let motionOffUntil = 0, labels = null, stack = null, onArr = null;
 let streamOn = false, streamTrack = null, streamReader = null, dimBad = 0, okSent = false;
 let thumb = null, DBGW = null;                    // son karenin 32x18 parlaklık özeti (akışı doğrulamak için)
+// Kıpırdamayan turuncu (forma, duvar): top sürmede her karede güncellenir; uzun süre turuncu kalan pikseller renk aramasında yok sayılır
+let pers = null, persOn = false;
+const PERS_MAX = 30;
+const isStatic = (x, y) => { if (!persOn || !pers) return false; const xi = x | 0, yi = y | 0; if (xi < 0 || yi < 0 || xi >= persW || yi >= persH) return false; return pers[yi * persW + xi] >= PERS_MAX; };
+let persW = 0, persH = 0;
 const toMain = (tw) => self.performance.timeOrigin + tw - origin;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -31,9 +36,9 @@ function orangeW(r, g, b) {
 }
 
 // --- Renk: tahmin edilen yerin çevresi ---
-function colorRoi(d, w, m) {
+function colorRoi(d, w, m, skip) {
   const xs = [], ys = [];
-  for (let i = 0, p = 0; i < d.length; i += 4, p++) if (isBall(d[i], d[i + 1], d[i + 2])) { xs.push(p % w); ys.push((p / w) | 0); }
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) if (isBall(d[i], d[i + 1], d[i + 2])) { const x = p % w, y = (p / w) | 0; if (skip && skip(x, y)) continue; xs.push(x); ys.push(y); }
   const rk = m.rk, expect = Math.PI * rk * rk;
   if (xs.length < Math.max(4, expect * 0.15)) return null;
   let cx0 = xs.reduce((s, v) => s + v, 0) / xs.length, cy0 = ys.reduce((s, v) => s + v, 0) / ys.length;
@@ -58,6 +63,7 @@ function colorFull(d, w, reW) {
   for (let i = 0, p = 0; i < d.length; i += 4, p++) {
     if (!isBall(d[i], d[i + 1], d[i + 2])) continue;
     const x = p % w, y = (p / w) | 0, key = ((x / cell) | 0) + "," + ((y / cell) | 0);
+    if (isStatic(x, y)) continue;
     xs.push(x); ys.push(y);
     const c = cells.get(key) || { n: 0, sx: 0, sy: 0 }; c.n++; c.sx += x; c.sy += y; cells.set(key, c);
   }
@@ -81,19 +87,27 @@ function roiFromSmall(img, pr, kW) {
   const x1 = Math.round(clamp(pr.x * kW + half, x0 + 4, w)), y1 = Math.round(clamp(pr.y * kW + half, y0 + 4, h));
   const sw = x1 - x0, sh = y1 - y0, sub = new Uint8ClampedArray(sw * sh * 4);
   for (let y = 0; y < sh; y++) sub.set(d.subarray(((y0 + y) * w + x0) * 4, ((y0 + y) * w + x1) * 4), y * sw * 4);
-  const res = colorRoi(sub, sw, { rk: Math.max(1.5, pr.r * kW), px: pr.x * kW - x0, py: pr.y * kW - y0 });
+  const res = colorRoi(sub, sw, { rk: Math.max(1.5, pr.r * kW), px: pr.x * kW - x0, py: pr.y * kW - y0 }, persOn ? (x, y) => isStatic(x0 + x, y0 + y) : null);
   if (!res) return null;
   return { x: (x0 + res.cx) / kW, y: (y0 + res.cy) / kW, r: clamp(Math.sqrt(res.n / Math.PI) / kW, pr.r * 0.6, pr.r * 1.6) };
 }
 
 // --- Hareket: üç kare farkı + bağlı bölgeler ---
-function motion(d, w, h, t, pr, reW, kW, allow) {
+function motion(d, w, h, t, pr, reW, kW, allow, mfMax, so) {
   const n = w * h, k = ri;
-  if (ringN !== n) { ring[0] = ring[1] = ring[2] = null; have = 0; ringN = n; }   // kare boyutu değişti: geçmişi sil
+  if (ringN !== n) { ring[0] = ring[1] = ring[2] = null; have = 0; ringN = n; pers = null; }   // kare boyutu değişti: geçmişi sil
   let cur = ring[k];
   if (!cur) cur = ring[k] = { Y: new Uint8Array(n), C: new Uint8Array(n) };
   const Y = cur.Y, C = cur.C;
-  for (let i = 0, p = 0; p < n; i += 4, p++) { const r = d[i], g = d[i + 1], b = d[i + 2]; Y[p] = (r * 77 + g * 150 + b * 29) >> 8; C[p] = (r - g + 255) >> 1; }
+  persOn = !!so;
+  if (so && !pers) { pers = new Uint8Array(n); persW = w; persH = h; }
+  if (so) {
+    for (let i = 0, p = 0; p < n; i += 4, p++) {
+      const r = d[i], g = d[i + 1], b = d[i + 2]; Y[p] = (r * 77 + g * 150 + b * 29) >> 8; C[p] = (r - g + 255) >> 1;
+      const pv = pers[p];
+      pers[p] = isBall(r, g, b) ? (pv < 255 ? pv + 1 : 255) : (pv > 3 ? pv - 3 : 0);
+    }
+  } else for (let i = 0, p = 0; p < n; i += 4, p++) { const r = d[i], g = d[i + 1], b = d[i + 2]; Y[p] = (r * 77 + g * 150 + b * 29) >> 8; C[p] = (r - g + 255) >> 1; }
   ri = (k + 1) % 3; have = Math.min(3, have + 1);
   if (have < 3 || !allow || t < motionOffUntil) { if (DBGW) DBGW.push({ skip: { have, allow, off: t < motionOffUntil } }); return { c: null, mf: 0 }; }
   const A = ring[(k + 2) % 3], B = ring[(k + 1) % 3];   // A: bir önceki kare, B: iki önceki kare
@@ -118,7 +132,7 @@ function motion(d, w, h, t, pr, reW, kW, allow) {
   }
   const mf = onN / nb;
   if (DBGW && (mf > 0.12 || !onN)) DBGW.push({ T, onN, mf: +mf.toFixed(3), p60 });
-  if (mf > 0.12) { motionOffUntil = t + 350; return { c: null, mf }; }   // kamera oynadı ya da ışık değişti
+  if (mf > (mfMax || 0.12)) { motionOffUntil = t + 350; return { c: null, mf }; }   // kamera oynadı ya da ışık değişti (top sürmede oyuncu daha çok hareket eder: sınır daha yüksek)
   if (!onN) return { c: null, mf };
   // Bağlı bölgeler (8 komşu)
   labels.fill(0);
@@ -223,11 +237,11 @@ function analyze(small, roiImg, roiMeta, t, vw, vh, pr, h, mode, t0) {
   const kW = small.width / vw;
   const rExp = h && h.rExp ? h.rExp : (pr ? pr.r : null);
   const reW = rExp ? rExp * kW : null;
-  const mres = motion(small.data, small.width, small.height, t, pr, reW, kW, !h || h.motion !== false);
+  const mres = motion(small.data, small.width, small.height, t, pr, reW, kW, !h || h.motion !== false, h && h.mfMax, h && h.staticOrange);
   let cc = null;
   if (pr && pr.age < 400) {
     if (roiImg) {
-      const m = roiMeta, res = colorRoi(roiImg.data, roiImg.width, m);
+      const m = roiMeta, res = colorRoi(roiImg.data, roiImg.width, m, persOn ? (x, y) => isStatic((m.x0 + x / m.k) * kW, (m.y0 + y / m.k) * kW) : null);
       if (res) cc = { x: m.x0 + res.cx / m.k, y: m.y0 + res.cy / m.k, r: clamp(Math.sqrt(res.n / Math.PI) / m.k, pr.r * 0.6, pr.r * 1.6) };
     } else cc = roiFromSmall(small, pr, kW);
   }
@@ -350,5 +364,5 @@ self.onmessage = (e) => {
   else if (m.type === "track") startStream(null, m.track);
   else if (m.type === "check") onCheck(m);
   else if (m.type === "stop") { stopStream(); have = 0; thumb = null; }
-  else if (m.type === "reset") { have = 0; motionOffUntil = 0; }
+  else if (m.type === "reset") { have = 0; motionOffUntil = 0; pers = null; }
 };
