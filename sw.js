@@ -1,7 +1,7 @@
 // Green AI arka plan dosyası: uygulamayı internetsiz açar, takip modellerini ilk indirmeden sonra saklar.
 // Yeni sürüm yayınlarken VERSION'ı değiştir; eski önbellek silinir.
-const VERSION = "greenai-v14";
-const SHELL = ["./", "./index.html", "./takip.html", "./det-worker.js?v=3", "./fast-worker.js?v=1", "./gizlilik.html", "./app-core.js?v=10", "./app-extra.js?v=10", "./app-plus.js?v=11", "./app-main.js?v=10", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./icon-maskable-512.png", "./apple-touch-icon.png"];
+const VERSION = "greenai-v15";
+const SHELL = ["./", "./index.html", "./takip.html", "./surme.html", "./surme.js?v=1", "./surme-ui.js?v=1", "./surme-tx.js?v=1", "./surme-tx2.js?v=1", "./det-worker.js?v=3", "./fast-worker.js?v=1", "./fast-worker.js?v=2", "./gizlilik.html", "./app-tpl.js?v=1", "./app-core.js?v=11", "./app-extra.js?v=10", "./app-plus.js?v=12", "./app-main.js?v=10", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./icon-maskable-512.png", "./apple-touch-icon.png"];
 const MODEL_HOSTS = ["cdn.jsdelivr.net", "storage.googleapis.com", "fonts.googleapis.com", "fonts.gstatic.com"];
 
 self.addEventListener("install", (e) => {
